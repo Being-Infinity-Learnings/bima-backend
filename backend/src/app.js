@@ -131,15 +131,20 @@ const options = {
         },
         RegisterProfileRequest: {
           type: "object",
-          required: ["fullName", "gender", "collegeName", "rollNumber"],
+          required: ["fullName", "gender"],
           properties: {
             fullName: { type: "string", minLength: 2, example: "Gourav Kumar" },
             gender: { type: "string", example: "Male" },
             collegeName: {
               type: "string",
+              nullable: true,
               example: "ABC Institute of Technology",
             },
-            rollNumber: { type: "string", example: "BIMA-2026-001" },
+            rollNumber: {
+              type: "string",
+              nullable: true,
+              example: "BIMA-2026-001",
+            },
           },
         },
         UpdateProfileRequest: {
@@ -149,9 +154,14 @@ const options = {
             gender: { type: "string", example: "Male" },
             collegeName: {
               type: "string",
+              nullable: true,
               example: "ABC Institute of Technology",
             },
-            rollNumber: { type: "string", example: "BIMA-2026-001" },
+            rollNumber: {
+              type: "string",
+              nullable: true,
+              example: "BIMA-2026-001",
+            },
           },
         },
         UserResponse: {

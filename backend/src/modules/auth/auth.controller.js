@@ -29,8 +29,8 @@ async function registerProfile(req, res) {
 
       fullName: validated.fullName,
       gender: validated.gender,
-      collegeName: validated.collegeName,
-      rollNumber: validated.rollNumber,
+      collegeName: validated.collegeName ?? null,
+      rollNumber: validated.rollNumber ?? null,
     });
 
     return res.status(201).json({
