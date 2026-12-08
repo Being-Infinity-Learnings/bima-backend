@@ -264,6 +264,7 @@ function ConfirmModal({
   message,
   confirmLabel = "Delete",
   loading = false,
+  danger = true,
 }) {
   if (!open) return null;
   return (
@@ -284,13 +285,18 @@ function ConfirmModal({
             Cancel
           </Button>
           <Button
+            variant={danger ? undefined : "primary"}
             onClick={onConfirm}
             disabled={loading}
-            style={{
-              background: T.danger.dot,
-              color: "#fff",
-              border: "none",
-            }}
+            style={
+              danger
+                ? {
+                  background: T.danger.dot,
+                  color: "#fff",
+                  border: "none",
+                }
+                : undefined
+            }
           >
             {loading ? <Spinner size={14} /> : confirmLabel}
           </Button>
@@ -553,9 +559,9 @@ function QuestionForm({
   const [options, setOptions] = useState(
     initial?.options?.length
       ? initial.options.map((o) => ({
-          optionText: o.optionText,
-          isCorrect: o.isCorrect,
-        }))
+        optionText: o.optionText,
+        isCorrect: o.isCorrect,
+      }))
       : defaultOptions(),
   );
   const [imageUrl, setImageUrl] = useState(initial?.mediaUrl ?? null);
@@ -626,9 +632,9 @@ function QuestionForm({
         options: isTextBased
           ? []
           : options.map((o) => ({
-              optionText: o.optionText.trim(),
-              isCorrect: o.isCorrect,
-            })),
+            optionText: o.optionText.trim(),
+            isCorrect: o.isCorrect,
+          })),
       });
     } catch (err) {
       setError(err.message || "Failed to save.");
@@ -694,16 +700,16 @@ function QuestionForm({
               transition: "border-color 0.15s",
             }}
             onFocus={(e) =>
-              (e.target.style.borderColor =
-                questionText.length > LIMITS.questionText
-                  ? T.danger.dot
-                  : T.primary)
+            (e.target.style.borderColor =
+              questionText.length > LIMITS.questionText
+                ? T.danger.dot
+                : T.primary)
             }
             onBlur={(e) =>
-              (e.target.style.borderColor =
-                questionText.length > LIMITS.questionText
-                  ? T.danger.dot
-                  : T.cardBorder)
+            (e.target.style.borderColor =
+              questionText.length > LIMITS.questionText
+                ? T.danger.dot
+                : T.cardBorder)
             }
           />
         </div>
@@ -1480,14 +1486,14 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
                       : T.cardBorder,
                 }}
                 onFocus={(e) =>
-                  (e.target.style.borderColor =
-                    title.length > LIMITS.quizTitle ? T.danger.dot : T.primary)
+                (e.target.style.borderColor =
+                  title.length > LIMITS.quizTitle ? T.danger.dot : T.primary)
                 }
                 onBlur={(e) =>
-                  (e.target.style.borderColor =
-                    title.length > LIMITS.quizTitle
-                      ? T.danger.dot
-                      : T.cardBorder)
+                (e.target.style.borderColor =
+                  title.length > LIMITS.quizTitle
+                    ? T.danger.dot
+                    : T.cardBorder)
                 }
               />
             </div>
@@ -1537,16 +1543,16 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
                       : T.cardBorder,
                 }}
                 onFocus={(e) =>
-                  (e.target.style.borderColor =
-                    description.length > LIMITS.quizDescription
-                      ? T.danger.dot
-                      : T.primary)
+                (e.target.style.borderColor =
+                  description.length > LIMITS.quizDescription
+                    ? T.danger.dot
+                    : T.primary)
                 }
                 onBlur={(e) =>
-                  (e.target.style.borderColor =
-                    description.length > LIMITS.quizDescription
-                      ? T.danger.dot
-                      : T.cardBorder)
+                (e.target.style.borderColor =
+                  description.length > LIMITS.quizDescription
+                    ? T.danger.dot
+                    : T.cardBorder)
                 }
               />
             </div>
@@ -2489,6 +2495,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
   const [showEdit, setShowEdit] = useState(false);
   const [publishLoading, setPublishLoading] = useState(false);
   const [testRuntimeLoading, setTestRuntimeLoading] = useState(false); // TEST-ONLY: remove with the "Test Runtime" button
+  const [confirmStartNow, setConfirmStartNow] = useState(false);
   const [viewQuestion, setViewQuestion] = useState(null);
   const dragIndexRef = useRef(null);
   const [dragOverIdx, setDragOverIdx] = useState(null);
@@ -2604,11 +2611,13 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
         if (!/already initialized/i.test(err.message || "")) throw err;
       }
       await runtimeApi.start(quiz.id);
-      toast("Runtime initialized & started (test).", "success");
+      toast("Runtime initialized & quiz has started (test).", "success");
+      onQuizUpdated();
     } catch (err) {
       toast(err.message || "Runtime test failed.", "error");
     } finally {
       setTestRuntimeLoading(false);
+      setConfirmStartNow(false);
     }
   }
 
@@ -2768,24 +2777,26 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
               function above, the testRuntimeLoading state, the FlaskConical
               import, the runtimeApi import, and (optionally) the runtimeApi
               block in api.service.js. Nothing else depends on any of it. */}
-          {role === "ADMIN" && (
+          {role === "ADMIN" && status !== "LIVE" && status !== "COMPLETED" && (
             <Button
               size="sm"
-              variant="secondary"
-              onClick={handleTestRuntime}
+              variant="danger"
+              onClick={() => {
+                if (status !== "SCHEDULED") {
+                  toast("Only scheduled quizzes can be initialized", "error");
+                  return;
+                }
+                setConfirmStartNow(true);
+              }}
               disabled={testRuntimeLoading}
               title="Dev only: initialize + start this quiz's runtime directly"
-              style={{
-                border: `1.5px dashed ${T.warning.dot}`,
-                color: T.warning.text,
-              }}
             >
               {testRuntimeLoading ? (
                 <Spinner size={13} />
               ) : (
                 <>
                   <FlaskConical size={14} style={{ marginRight: 5 }} />
-                  Test Runtime
+                  Start Now
                 </>
               )}
             </Button>
@@ -3112,6 +3123,15 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
         quiz={quiz}
         onSaved={onQuizUpdated}
       />
+      <ConfirmModal
+        open={confirmStartNow}
+        onClose={() => !testRuntimeLoading && setConfirmStartNow(false)}
+        onConfirm={handleTestRuntime}
+        title="Start quiz now?"
+        message={`Are you sure you want to start "${quiz.title}" now instead of its scheduled time "${formatSchedule(quiz.scheduledStartTime)}"?`}
+        confirmLabel="Start Now"
+        loading={testRuntimeLoading}
+      />
     </Modal>
   );
 }
@@ -3359,7 +3379,7 @@ function QuizListPanel({ quizzes, loading, onSelect, onNew, onDeleted, role }) {
                     >
                       {quiz.title}
                     </div>
-                    {role === "ADMIN" && (
+                    {role === "ADMIN" && status !== "LIVE" && status !== "COMPLETED" && (
                       <IconBtn
                         onClick={(e) => meta.canDelete && deleteQuiz(quiz, e)}
                         disabled={!meta.canDelete || deletingId === quiz.id}
