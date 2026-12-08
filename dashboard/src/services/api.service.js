@@ -97,8 +97,8 @@ export const groupsApi = {
   removeUser: (gId, uId) => request("DELETE", `/groups/${gId}/users/${uId}`),
   bulkAssignUsers: (gId, userIds) =>
     request("POST", `/groups/${gId}/bulk-assign`, { userIds }),
-  bulkAssignByFile: (gId, identifiers) =>
-    request("POST", `/groups/${gId}/bulk-assign-by-file`, { identifiers }),
+  bulkAssignByFile: (gId, rows) =>
+    request("POST", `/groups/${gId}/bulk-assign-by-file`, { rows }),
 };
 
 export const notificationsApi = {

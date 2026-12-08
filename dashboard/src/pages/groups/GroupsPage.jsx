@@ -1,7 +1,7 @@
 // Group management page for admins and authors.
 //
 // Allows creating/editing groups, managing memberships (including bulk file upload), and deleting groups.
-import { useState, useEffect, useCallback, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { groupsApi, adminApi } from "../../services/api.service.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import {
@@ -18,6 +18,7 @@ import {
 import APP_CONFIG from "../../config/app.config.js";
 
 const T = APP_CONFIG.theme;
+const GroupBulkUpload = lazy(() => import("./GroupBulkUpload.jsx"));
 
 // ── Group form (create / edit) ────────────────────────────────────────────
 function GroupFormModal({ open, onClose, group, onSaved }) {
@@ -137,7 +138,7 @@ function GroupFormModal({ open, onClose, group, onSaved }) {
 }
 
 // ── Members modal with bulk file upload ───────────────────────────────────
-function MembersModal({ open, onClose, group, allUsers }) {
+function MembersModal({ open, onClose, group, allUsers, onMemberCountChange }) {
   const [members, setMembers] = useState([]);
   const [loadingM, setLoadingM] = useState(false);
   const [search, setSearch] = useState("");
@@ -145,32 +146,28 @@ function MembersModal({ open, onClose, group, allUsers }) {
 
   // Bulk file upload state
   const [tab, setTab] = useState("members"); // "members" | "search" | "file"
-  const [fileText, setFileText] = useState("");
-  const [fileError, setFileError] = useState("");
   const [uploading, setUploading] = useState(false);
-  const [uploadResult, setUploadResult] = useState(null);
-  const fileInputRef = useRef(null);
+  const groupId = group.id;
 
   const loadMembers = useCallback(async () => {
-    if (!group) return;
     setLoadingM(true);
     try {
-      const data = await groupsApi.getMembers(group.id);
-      setMembers(Array.isArray(data) ? data : []);
+      const data = await groupsApi.getMembers(groupId);
+      if (!Array.isArray(data)) return false;
+      setMembers(data);
+      onMemberCountChange(groupId, data.length);
+      return true;
     } catch {
-      setMembers([]);
+      return false;
     } finally {
       setLoadingM(false);
     }
-  }, [group]);
+  }, [groupId, onMemberCountChange]);
 
   useEffect(() => {
     if (open) {
       loadMembers();
       setTab("members");
-      setFileText("");
-      setUploadResult(null);
-      setFileError("");
     }
   }, [open, loadMembers]);
 
@@ -209,50 +206,6 @@ function MembersModal({ open, onClose, group, allUsers }) {
     }
   }
 
-  // Parse a file (txt/csv) into an array of trimmed identifiers
-  function parseFileContent(text) {
-    return text
-      .split(/[\n,;]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => s.length > 0);
-  }
-
-  function handleFileSelect(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setFileText(ev.target.result);
-      setFileError("");
-      setUploadResult(null);
-    };
-    reader.onerror = () => setFileError("Could not read file.");
-    reader.readAsText(file);
-  }
-
-  async function submitFileUpload() {
-    const identifiers = parseFileContent(fileText);
-    if (identifiers.length === 0) {
-      setFileError(
-        "No identifiers found. Add emails or phone numbers, one per line.",
-      );
-      return;
-    }
-    setUploading(true);
-    setFileError("");
-    setUploadResult(null);
-    try {
-      const result = await groupsApi.bulkAssignByFile(group.id, identifiers);
-      setUploadResult(result);
-      toast(`Done — ${result.added} added.`, "success");
-      await loadMembers();
-    } catch (err) {
-      setFileError(err.message || "Upload failed");
-    } finally {
-      setUploading(false);
-    }
-  }
-
   const TAB_STYLE = (active) => ({
     padding: "7px 14px",
     borderRadius: 8,
@@ -270,7 +223,7 @@ function MembersModal({ open, onClose, group, allUsers }) {
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!uploading) onClose(); }}
       title={`Members — ${group?.name}`}
       width={540}
     >
@@ -279,12 +232,14 @@ function MembersModal({ open, onClose, group, allUsers }) {
         <button
           style={TAB_STYLE(tab === "members")}
           onClick={() => setTab("members")}
+          disabled={uploading}
         >
           Current ({members.length})
         </button>
         <button
           style={TAB_STYLE(tab === "search")}
           onClick={() => setTab("search")}
+          disabled={uploading}
         >
           Add by Search
         </button>
@@ -444,152 +399,16 @@ function MembersModal({ open, onClose, group, allUsers }) {
         </>
       )}
 
-      {/* ── Bulk Upload tab ── */}
-      {tab === "file" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div
-            style={{
-              padding: "12px 16px",
-              borderRadius: 10,
-              background: T.pageBg,
-              border: `1px solid ${T.cardBorder}`,
-              fontSize: 12,
-              color: T.textMuted,
-              lineHeight: 1.7,
-            }}
-          >
-            Upload a <strong style={{ color: T.textSecondary }}>.txt</strong> or{" "}
-            <strong style={{ color: T.textSecondary }}>.csv</strong> file
-            containing email addresses or phone numbers — one per line, or
-            comma/semicolon-separated. Users are matched by their registered
-            email or phone.
-          </div>
-
-          {/* File picker */}
-          <div
-            onClick={() => fileInputRef.current?.click()}
-            style={{
-              border: `2px dashed ${T.cardBorder}`,
-              borderRadius: 12,
-              padding: "20px 16px",
-              textAlign: "center",
-              cursor: "pointer",
-              background: T.pageBg,
-              transition: "border-color 0.15s",
-            }}
-            onMouseEnter={(e) =>
-              (e.currentTarget.style.borderColor = T.primary)
-            }
-            onMouseLeave={(e) =>
-              (e.currentTarget.style.borderColor = T.cardBorder)
-            }
-          >
-            <div style={{ fontSize: 22, marginBottom: 6 }}>📂</div>
-            <div
-              style={{ fontSize: 13, color: T.textSecondary, fontWeight: 600 }}
-            >
-              Click to choose a file
-            </div>
-            <div style={{ fontSize: 11, color: T.textMuted, marginTop: 2 }}>
-              .txt or .csv, plain text identifiers
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".txt,.csv,text/plain,text/csv"
-              style={{ display: "none" }}
-              onChange={handleFileSelect}
-            />
-          </div>
-
-          {/* Preview / edit area */}
-          {fileText && (
-            <div>
-              <div
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  color: T.textMuted,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
-                  marginBottom: 6,
-                }}
-              >
-                Preview — edit if needed
-              </div>
-              <textarea
-                value={fileText}
-                onChange={(e) => {
-                  setFileText(e.target.value);
-                  setUploadResult(null);
-                  setFileError("");
-                }}
-                rows={7}
-                style={{
-                  width: "100%",
-                  boxSizing: "border-box",
-                  background: T.pageBg,
-                  border: `1px solid ${T.cardBorder}`,
-                  borderRadius: 10,
-                  padding: "10px 12px",
-                  color: T.textPrimary,
-                  fontSize: 12,
-                  fontFamily: "monospace",
-                  resize: "vertical",
-                  outline: "none",
-                }}
-              />
-              <div style={{ fontSize: 11, color: T.textMuted, marginTop: 4 }}>
-                {parseFileContent(fileText).length} identifier
-                {parseFileContent(fileText).length !== 1 ? "s" : ""} detected
-              </div>
-            </div>
-          )}
-
-          {fileError && (
-            <div
-              style={{
-                background: T.danger.bg,
-                color: T.danger.text,
-                borderRadius: 8,
-                padding: "10px 14px",
-                fontSize: 13,
-              }}
-            >
-              {fileError}
-            </div>
-          )}
-
-          {uploadResult && (
-            <div
-              style={{
-                background: T.success.bg,
-                color: T.success.text,
-                borderRadius: 8,
-                padding: "12px 14px",
-                fontSize: 13,
-              }}
-            >
-              <strong>Upload complete</strong> — {uploadResult.added} added,{" "}
-              {uploadResult.skipped} already in group, {uploadResult.notFound}{" "}
-              not found.
-            </div>
-          )}
-
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <Button
-              onClick={submitFileUpload}
-              disabled={!fileText.trim() || uploading}
-            >
-              {uploading ? (
-                <Spinner size={14} color="rgba(255,255,255,0.7)" />
-              ) : (
-                "Import Users"
-              )}
-            </Button>
-          </div>
-        </div>
-      )}
+      <div hidden={tab !== "file"}>
+        <Suspense fallback={<Spinner size={18} color={T.textPrimary} />}>
+          <GroupBulkUpload
+            groupId={groupId}
+            uploading={uploading}
+            setUploading={setUploading}
+            refreshMembers={loadMembers}
+          />
+        </Suspense>
+      </div>
     </Modal>
   );
 }
@@ -645,6 +464,12 @@ export default function GroupsPage() {
   const [editGroup, setEditGroup] = useState(null);
   const [membersGroup, setMembersGroup] = useState(null);
   const [deleteGroup, setDeleteGroup] = useState(null);
+
+  const updateMemberCount = useCallback((groupId, memberCount) => {
+    setGroups((current) => current.map((group) => (
+      group.id === groupId ? { ...group, memberCount } : group
+    )));
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -900,6 +725,7 @@ export default function GroupsPage() {
           onClose={() => setMembersGroup(null)}
           group={membersGroup}
           allUsers={allUsers}
+          onMemberCountChange={updateMemberCount}
         />
       )}
 
