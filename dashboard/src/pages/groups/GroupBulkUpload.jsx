@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button, Spinner } from "../../components/ui/index.jsx";
 import APP_CONFIG from "../../config/app.config.js";
 import { groupsApi } from "../../services/api.service.js";
@@ -25,38 +25,18 @@ export default function GroupBulkUpload({
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [result, setResult] = useState(null);
   const [identifierList, setIdentifierList] = useState(false);
-  const [lastPreview, setLastPreview] = useState(null);
   const fileInputRef = useRef(null);
 
-  useEffect(() => {
-    if (!file) return;
-    const timeout = setTimeout(() => {
-      try {
-        const parsed = parseGroupMemberFile(
-          file.text,
-          file.name,
-          identifierList,
-        );
-        setLastPreview({ file, identifierList, parsed });
-      } catch (err) {
-        setLastPreview({ file, identifierList, error: err.message });
-      }
-    }, 200);
-    return () => clearTimeout(timeout);
+  const { parsed, validationError } = useMemo(() => {
+    if (!file) return {};
+    try {
+      return {
+        parsed: parseGroupMemberFile(file.text, file.name, identifierList),
+      };
+    } catch (err) {
+      return { validationError: err.message };
+    }
   }, [file, identifierList]);
-
-  const preview =
-    lastPreview &&
-    lastPreview.file === file &&
-    lastPreview.identifierList === identifierList
-      ? lastPreview
-      : null;
-  const parsed = preview?.parsed;
-  const failedRows = useMemo(
-    () =>
-      result && parsed ? getFailedGroupMemberRows(parsed, result.results) : [],
-    [result, parsed],
-  );
 
   async function handleFileSelect(event) {
     const selected = event.target.files?.[0];
@@ -64,7 +44,6 @@ export default function GroupBulkUpload({
     if (!selected) return;
 
     setFile(null);
-    setLastPreview(null);
     setIdentifierList(false);
     setResult(null);
     setError("");
@@ -110,6 +89,7 @@ export default function GroupBulkUpload({
   function handleFailureDownload() {
     setError("");
     try {
+      const failedRows = getFailedGroupMemberRows(parsed, result.results);
       downloadGroupMemberFailures(parsed.headers, failedRows);
     } catch {
       setError(
@@ -148,7 +128,11 @@ export default function GroupBulkUpload({
           onClick={() => fileInputRef.current?.click()}
           disabled={reading || uploading}
         >
-          {reading ? "Reading file…" : "Choose file"}
+          {reading
+            ? "Reading file…"
+            : file
+              ? "Choose another file"
+              : "Choose file"}
         </Button>
         <Button variant="ghost" onClick={downloadGroupMemberTemplate}>
           Download sample CSV
@@ -179,7 +163,6 @@ export default function GroupBulkUpload({
             disabled={uploading}
             onChange={(event) => {
               setIdentifierList(event.target.checked);
-              setLastPreview(null);
               setResult(null);
               setError("");
               setRefreshFailed(false);
@@ -190,43 +173,26 @@ export default function GroupBulkUpload({
       )}
 
       {file && (
-        <label style={{ color: T.textSecondary, fontSize: 12 }}>
-          Preview and edit {file.name}
-          <textarea
-            value={file.text}
-            onChange={(event) => {
-              setFile({ ...file, text: event.target.value });
-              setResult(null);
-              setError("");
-              setRefreshFailed(false);
-            }}
-            rows={6}
-            maxLength={MAX_GROUP_UPLOAD_BYTES}
-            disabled={uploading}
-            spellCheck={false}
-            style={{
-              width: "100%",
-              boxSizing: "border-box",
-              margin: "6px 0 4px",
-              padding: "10px 12px",
-              borderRadius: 8,
-              border: `1px solid ${T.cardBorder}`,
-              background: T.pageBg,
-              color: T.textPrimary,
-              resize: "vertical",
-            }}
-          />
-          {!preview && <span>Checking file…</span>}
+        <div
+          role="status"
+          style={{
+            color: T.textSecondary,
+            fontSize: 12,
+            overflowWrap: "anywhere",
+          }}
+        >
+          <strong style={{ color: T.textPrimary }}>{file.name}</strong>
           {parsed && (
             <span>
+              {" · "}
               {parsed.rows.length}{" "}
-              {parsed.rows.length === 1 ? "record" : "records"} ready to check
+              {parsed.rows.length === 1 ? "record" : "records"} ready to import
             </span>
           )}
-        </label>
+        </div>
       )}
 
-      {(error || preview?.error) && (
+      {(error || validationError) && (
         <div
           role="alert"
           style={{
@@ -235,7 +201,7 @@ export default function GroupBulkUpload({
             color: T.danger.text,
           }}
         >
-          {error || preview?.error}
+          {error || validationError}
         </div>
       )}
 
@@ -267,41 +233,12 @@ export default function GroupBulkUpload({
               The import completed. Reopen the group to refresh its member list.
             </div>
           )}
-          {failedRows.length > 0 && (
-            <>
-              <h3 style={{ margin: 0, fontSize: 14, color: T.textPrimary }}>
-                Failed records
-              </h3>
-              <ul
-                style={{
-                  maxHeight: 180,
-                  overflowY: "auto",
-                  margin: 0,
-                  paddingLeft: 22,
-                  color: T.textSecondary,
-                  fontSize: 13,
-                }}
-              >
-                {failedRows.map(({ rowNumber, email, phone, reason }) => (
-                  <li
-                    key={rowNumber}
-                    style={{ marginBottom: 7, overflowWrap: "anywhere" }}
-                  >
-                    <strong>Record {rowNumber}</strong>{" "}
-                    {email || phone
-                      ? `· ${[email, phone].filter(Boolean).join(" · ")}`
-                      : ""}
-                    <br />
-                    {reason}
-                  </li>
-                ))}
-              </ul>
-              <div>
-                <Button variant="secondary" onClick={handleFailureDownload}>
-                  Download failed rows (.xlsx)
-                </Button>
-              </div>
-            </>
+          {result.failed > 0 && (
+            <div>
+              <Button variant="secondary" onClick={handleFailureDownload}>
+                Download failed rows (.xlsx)
+              </Button>
+            </div>
           )}
         </section>
       )}
