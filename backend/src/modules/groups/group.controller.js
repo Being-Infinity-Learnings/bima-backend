@@ -3,7 +3,12 @@
 // `group.service` for database operations, and returns standardized
 // JSON responses.
 
-const { createGroupSchema, updateGroupSchema } = require("./group.validation");
+const {
+  createGroupSchema,
+  updateGroupSchema,
+  bulkAssignRowsSchema,
+  MAX_BULK_ASSIGNMENT_ROWS,
+} = require("./group.validation");
 
 const groupService = require("./group.service");
 
@@ -204,19 +209,48 @@ async function bulkAssignUsersByIds(req, res) {
   }
 }
 
-// Handler: bulkAssignUsersByFile(req, res)
-// - Parses a plain-text body of email/phone identifiers (one per line or comma-separated)
-//   and adds matched users to the group.
 async function bulkAssignUsersByFile(req, res) {
+  const { groupId } = req.params;
+  const body = req.body ?? {};
+
+  if (Object.hasOwn(body, "rows")) {
+    const parsed = bulkAssignRowsSchema.safeParse(body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: parsed.error.issues[0].message,
+      });
+    }
+
+    try {
+      const result = await groupService.bulkAssignUsersByRows(groupId, parsed.data.rows);
+      if (!result) {
+        return res.status(404).json({ success: false, error: "Group not found" });
+      }
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      console.error("Group file assignment failed", error);
+      return res.status(500).json({
+        success: false,
+        error: "Could not import users. Please try again.",
+      });
+    }
+  }
+
   try {
-    const { groupId } = req.params;
-    const { identifiers } = req.body;
+    const { identifiers } = body;
 
     if (!Array.isArray(identifiers) || identifiers.length === 0) {
       return res.status(400).json({
         success: false,
         error:
           "identifiers must be a non-empty array of emails or phone numbers",
+      });
+    }
+    if (identifiers.length > MAX_BULK_ASSIGNMENT_ROWS) {
+      return res.status(400).json({
+        success: false,
+        error: `Upload at most ${MAX_BULK_ASSIGNMENT_ROWS} identifiers at a time`,
       });
     }
 

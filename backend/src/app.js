@@ -385,10 +385,12 @@ const options = {
         },
         BulkAssignResponse: {
           type: "object",
+          required: ["success", "data"],
           properties: {
             success: { type: "boolean", example: true },
             data: {
               type: "object",
+              required: ["added", "skipped", "notFound"],
               properties: {
                 added: {
                   type: "integer",
@@ -404,6 +406,35 @@ const options = {
                   type: "integer",
                   description: "Number of supplied IDs / identifiers not found",
                   example: 1,
+                },
+              },
+            },
+          },
+        },
+        BulkAssignRowsResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: {
+              type: "object",
+              required: ["added", "skipped", "duplicate", "failed", "results"],
+              properties: {
+                added: { type: "integer", description: "New group memberships" },
+                skipped: { type: "integer", description: "Users already in the group" },
+                duplicate: { type: "integer", description: "Additional rows for a user already resolved in this upload" },
+                failed: { type: "integer", description: "Rows that could not be assigned" },
+                results: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    required: ["rowNumber", "status"],
+                    properties: {
+                      rowNumber: { type: "integer", example: 2 },
+                      status: { type: "string", enum: ["added", "skipped", "duplicate", "failed"] },
+                      reason: { type: "string", description: "Present for failed rows" },
+                    },
+                  },
                 },
               },
             },

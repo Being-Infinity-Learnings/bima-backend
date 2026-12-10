@@ -557,11 +557,12 @@ router.post(
  * @swagger
  * /groups/{groupId}/bulk-assign-by-file:
  *   post:
- *     summary: Bulk-assign users to a group by email or phone identifiers
+ *     summary: Bulk-assign group members by email or phone
  *     description: >
- *       Looks up users by email address or phone number (E.164 format) and adds
- *       them to the group. Identifiers that match no user are counted as notFound.
- *       Users already in the group are counted as skipped.
+ *       Each row needs an email or phone number. Phone numbers may include an
+ *       international country code. Bare 10-digit numbers use +91. Valid rows
+ *       are assigned even when other rows fail, and each row gets an outcome.
+ *       The legacy identifiers array returns summary counts.
  *     tags: [Groups]
  *     security:
  *       - bearerAuth: []
@@ -579,34 +580,51 @@ router.post(
  *       content:
  *         application/json:
  *           schema:
- *             type: object
- *             required: [identifiers]
- *             properties:
- *               identifiers:
- *                 type: array
- *                 minItems: 1
- *                 items:
- *                   type: string
- *                 description: >
- *                   Array of email addresses or E.164 phone numbers used to look up users
- *                 example:
- *                   - "student1@example.com"
- *                   - "+919876543210"
+ *             oneOf:
+ *               - type: object
+ *                 required: [rows]
+ *                 additionalProperties: false
+ *                 properties:
+ *                   rows:
+ *                     type: array
+ *                     minItems: 1
+ *                     maxItems: 2000
+ *                     items:
+ *                       type: object
+ *                       required: [rowNumber]
+ *                       additionalProperties: false
+ *                       properties:
+ *                         rowNumber:
+ *                           type: integer
+ *                           minimum: 1
+ *                           description: Unique source record number
+ *                         email:
+ *                           type: string
+ *                           example: student1@example.com
+ *                         phone:
+ *                           type: string
+ *                           example: "+919876543210"
+ *               - type: object
+ *                 required: [identifiers]
+ *                 properties:
+ *                   identifiers:
+ *                     type: array
+ *                     minItems: 1
+ *                     maxItems: 2000
+ *                     items:
+ *                       type: string
+ *                     example: ["student1@example.com", "+919876543210"]
  *     responses:
  *       200:
- *         description: Bulk assignment completed — returns added/skipped/notFound counts
+ *         description: Bulk assignment completed, including any individual row failures
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/BulkAssignResponse'
- *             example:
- *               success: true
- *               data:
- *                 added: 1
- *                 skipped: 0
- *                 notFound: 1
+ *               oneOf:
+ *                 - $ref: '#/components/schemas/BulkAssignRowsResponse'
+ *                 - $ref: '#/components/schemas/BulkAssignResponse'
  *       400:
- *         description: groupId missing, identifiers not supplied, or group not found
+ *         description: Invalid request, or group not found for a legacy request
  *         content:
  *           application/json:
  *             schema:
@@ -619,6 +637,12 @@ router.post(
  *               $ref: '#/components/schemas/ErrorResponse'
  *       403:
  *         description: Forbidden — requires ADMIN role
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       404:
+ *         description: Group not found for a row-based request
  *         content:
  *           application/json:
  *             schema:
