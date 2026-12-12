@@ -163,7 +163,11 @@ export const runtimeApi = {
 // Read-only — fetches analytics for completed quizzes from quiz submissions.
 export const analyticsApi = {
   getCompletedQuizzes: () => request("GET", "/analytics/quizzes"),
-  getQuizAnalytics: (quizId) => request("GET", `/analytics/quizzes/${quizId}`),
+  getQuizAnalytics: (quizId, { includePhone = false } = {}) =>
+    request(
+      "GET",
+      `/analytics/quizzes/${quizId}${includePhone ? "?includePhone=true" : ""}`,
+    ),
 };
 
 // ── Quiz Composition API ────────────────────────────────────────────────────
