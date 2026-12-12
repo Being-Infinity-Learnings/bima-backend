@@ -13,6 +13,7 @@ import {
 import { analyticsApi } from "../../services/api.service.js";
 import APP_CONFIG from "../../config/app.config.js";
 import biCoinIcon from "../../config/assets/bi-coin.webp";
+import QuizExportModal from "./QuizExportModal.jsx";
 import {
   BarChart2,
   Users,
@@ -32,6 +33,7 @@ import {
   AlertTriangle,
   BookOpen,
   RefreshCw,
+  Download,
 } from "lucide-react";
 
 const T = APP_CONFIG.theme;
@@ -1139,6 +1141,7 @@ function QuizDetailView({ quizId, onBack }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [tab, setTab] = useState("leaderboard");
+  const [exportOpen, setExportOpen] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -1186,7 +1189,7 @@ function QuizDetailView({ quizId, onBack }) {
     );
   }
 
-  const { quiz, summary, questions, participantTrail } = data;
+  const { quiz, summary, questions, leaderboard, participantTrail } = data;
 
   const tabs = [
     { id: "leaderboard", label: `Leaderboard (${participantTrail.length})` },
@@ -1233,7 +1236,7 @@ function QuizDetailView({ quizId, onBack }) {
           Back
         </button>
         <div style={{ width: 1, height: 32, background: T.cardBorder }} />
-        <div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div
             style={{
               fontSize: 11,
@@ -1245,19 +1248,46 @@ function QuizDetailView({ quizId, onBack }) {
           >
             Analytics
           </div>
-          <h2
+          <div
             style={{
-              margin: 0,
-              fontSize: 20,
-              fontWeight: 800,
-              color: T.textPrimary,
-              letterSpacing: "-0.03em",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
             }}
           >
-            {quiz.title}
-          </h2>
+            <h2
+              style={{
+                margin: 0,
+                fontSize: 20,
+                fontWeight: 800,
+                color: T.textPrimary,
+                letterSpacing: "-0.03em",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {quiz.title}
+            </h2>
+            <Button
+              size="sm"
+              onClick={() => setExportOpen(true)}
+              disabled={leaderboard.length === 0}
+              style={{ flexShrink: 0 }}
+            >
+              <Download size={14} />
+              Export
+            </Button>
+          </div>
         </div>
       </div>
+
+      {exportOpen && (
+        <QuizExportModal
+          quiz={quiz}
+          participants={leaderboard}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
 
       {/* Summary stats */}
       <div

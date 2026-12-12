@@ -80,7 +80,7 @@ async function getCompletedQuizzes() {
  * - Leaderboard (top scorers with rank, user info, score, time)
  * - Per-participant answer trail
  */
-async function getQuizAnalytics(quizId) {
+async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
   const quiz = await prisma.quiz.findUnique({
     where: { id: quizId },
     include: {
@@ -112,7 +112,7 @@ async function getQuizAnalytics(quizId) {
           id: true,
           fullName: true,
           email: true,
-          phone: true,
+          phone: includePhone,
           rollNumber: true,
           collegeName: true,
         },
@@ -164,6 +164,7 @@ async function getQuizAnalytics(quizId) {
       userId: p.user.id,
       fullName: p.user.fullName,
       email: p.user.email,
+      ...(includePhone ? { phone: p.user.phone } : {}),
       rollNumber: p.user.rollNumber,
       collegeName: p.user.collegeName,
       totalScore: p.totalScore,

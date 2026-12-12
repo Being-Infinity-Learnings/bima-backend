@@ -20,7 +20,9 @@ async function getQuizAnalytics(req, res) {
         .status(400)
         .json({ success: false, message: "Quiz ID is required" });
     }
-    const data = await analyticsService.getQuizAnalytics(quizId);
+    const includePhone = req.query.includePhone === "true";
+    if (includePhone) res.set("Cache-Control", "no-store");
+    const data = await analyticsService.getQuizAnalytics(quizId, { includePhone });
     return res.json({ success: true, data });
   } catch (error) {
     console.error(error);
