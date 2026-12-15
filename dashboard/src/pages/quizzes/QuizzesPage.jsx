@@ -3,6 +3,10 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
+  Copy,
+  GripVertical,
+  ChevronUp,
+  ChevronDown,
   Trash2,
   Pencil,
   Plus,
@@ -1233,8 +1237,110 @@ function QuestionModal({ open, onClose, question, onSaved, readOnly = false }) {
 
 // ─── QuizFormModal ────────────────────────────────────────────────────────────
 
-function QuizFormModal({ open, onClose, quiz, onSaved }) {
-  const isEdit = !!quiz;
+function nextQuizStart(iso, now = new Date()) {
+  if (!iso) return null;
+  const original = new Date(iso);
+  const start = new Date(now);
+  start.setHours(original.getHours(), original.getMinutes(), 0, 0);
+  if (start <= now) start.setDate(start.getDate() + 1);
+  return utcIsoToNaiveLocal(start);
+}
+
+function SelectedQuestions({ questions, selectedIds, setSelectedIds, onBrowse }) {
+  const byId = new Map(questions.map((q) => [q.id, q]));
+  const ids = [...selectedIds];
+  const dragged = useRef(null);
+  const [target, setTarget] = useState(null);
+
+  function move(from, to) {
+    if (from == null || from === to || to < 0 || to >= ids.length) return;
+    const next = [...ids];
+    next.splice(to, 0, ...next.splice(from, 1));
+    setSelectedIds(new Set(next));
+  }
+
+  if (!ids.length) {
+    return (
+      <div style={{ textAlign: "center", padding: 24}}>
+        <p style={{ color: T.textMuted, marginBottom: 16 }}>No questions selected yet.</p>
+        <Button variant="secondary" onClick={onBrowse}>Browse question bank</Button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div style={{ fontSize: 13, color: T.textMuted, marginBottom: 12 }}>
+        Drag questions or use the arrows to change their order.
+      </div>
+      <div style={{ maxHeight: 410, overflowY: "auto" }}>
+        {ids.map((id, index) => {
+          const question = byId.get(id);
+          return (
+            <div
+              key={id}
+              draggable
+              onDragStart={(event) => {
+                dragged.current = index;
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", String(id));
+              }}
+              onDragOver={(event) => {
+                event.preventDefault();
+                setTarget(index);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                move(dragged.current, index);
+                setTarget(null);
+              }}
+              onDragEnd={() => {
+                dragged.current = null;
+                setTarget(null);
+              }}
+              style={{
+                display: "flex", alignItems: "center", gap: 10,
+                padding: "12px 14px", marginBottom: 8, borderRadius: 12,
+                background: T.pageBg, cursor: "grab",
+                border: `1px solid ${target === index ? T.primary : T.cardBorder}`,
+              }}
+            >
+              <GripVertical size={16} color={T.textMuted} />
+              <strong style={{ color: T.primary, fontSize: 14 }}>{index + 1}.</strong>
+              <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+                <div style={{ color: T.textPrimary, fontSize: 14, lineHeight: 1.5 }}>
+                  {question?.questionText || "Question unavailable"}
+                </div>
+                {question && (
+                  <Badge label={typeLabel(question.questionType)} customColors={T.neutral} />
+                )}
+              </div>
+              <div style={{ display: "flex" }}>
+                <IconBtn title="Move up" disabled={!index} onClick={() => move(index, index - 1)}>
+                  <ChevronUp size={17} />
+                </IconBtn>
+                <IconBtn title="Move down" disabled={index === ids.length - 1} onClick={() => move(index, index + 1)}>
+                  <ChevronDown size={17} />
+                </IconBtn>
+                <IconBtn title="Remove from selection" danger onClick={() => {
+                  const next = new Set(selectedIds);
+                  next.delete(id);
+                  setSelectedIds(next);
+                }}>
+                  <X size={17} />
+                </IconBtn>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved }) {
+  const isEdit = !!editingQuiz;
+  const quiz = editingQuiz ?? cloneSource?.quiz;
   const [step, setStep] = useState(1);
   const [createdQuizId, setCreatedQuizId] = useState(null);
 
@@ -1250,46 +1356,31 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const [bankQuestions, setBankQuestions] = useState([]);
-  const [loadingBank, setLoadingBank] = useState(false);
-  const [selectedIds, setSelectedIds] = useState(new Set());
-  const [bankSearch, setBankSearch] = useState("");
-  const [showInlineCreate, setShowInlineCreate] = useState(false);
-  const [showBulkUpload, setShowBulkUpload] = useState(false);
-  const [addingToQuiz, setAddingToQuiz] = useState(false);
-
   useEffect(() => {
     if (open) {
       setStep(1);
       setCreatedQuizId(null);
       setError("");
-      setTitle(quiz?.title ?? "");
-      setDescription(quiz?.description ?? "");
+      const suffix = " cloned";
+      setTitle(
+        cloneSource
+          ? quiz.title.slice(0, LIMITS.quizTitle - suffix.length).trimEnd() + suffix
+          : quiz?.title ?? "",
+      );
+      setDescription(editingQuiz?.description ?? "");
       setVisibility(quiz?.visibility ?? "PUBLIC");
       setDefaultTimer(String(quiz?.defaultTimer ?? 30));
       setScheduledStartTime(
-        utcIsoToNaiveLocal(quiz?.scheduledStartTime) ?? null,
+        cloneSource
+          ? nextQuizStart(quiz.scheduledStartTime)
+          : utcIsoToNaiveLocal(quiz?.scheduledStartTime),
       );
       setCoverImageUrl(quiz?.coverImageUrl ?? null);
       setCoinRewardsEnabled(quiz?.coinRewardsEnabled ?? true);
       setCoinRewardMin(String(quiz?.coinRewardMin ?? 5));
       setCoinRewardMax(String(quiz?.coinRewardMax ?? 25));
-      setSelectedIds(new Set());
-      setShowInlineCreate(false);
-      setShowBulkUpload(false);
     }
-  }, [open, quiz?.id]);
-
-  async function loadBank() {
-    setLoadingBank(true);
-    try {
-      setBankQuestions((await questionApi.getAll()) ?? []);
-    } catch {
-      /* silent */
-    } finally {
-      setLoadingBank(false);
-    }
-  }
+  }, [open, quiz?.id, cloneSource]);
 
   async function submitStep1() {
     if (!title.trim()) {
@@ -1361,7 +1452,6 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
       } else {
         const created = await quizApi.create(body);
         setCreatedQuizId(created.id);
-        await loadBank();
         setStep(2);
         toast("Quiz created! Now add questions.", "success");
       }
@@ -1372,57 +1462,11 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
     }
   }
 
-  async function handleInlineCreate(data) {
-    const q = await questionApi.create(data);
-    toast("Question created.", "success");
-    setBankQuestions((prev) => [q, ...prev]);
-    setSelectedIds((prev) => new Set([...prev, q.id]));
-    setShowInlineCreate(false);
-  }
-
-  function handleBulkCreated(created) {
-    if (created && created.length > 0) {
-      setBankQuestions((prev) => [...created, ...prev]);
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        created.forEach((q) => next.add(q.id));
-        return next;
-      });
-      toast(
-        `Imported ${created.length} question${created.length > 1 ? "s" : ""} and added to quiz selection.`,
-        "success",
-      );
-    }
-  }
-
-  async function finishStep2() {
-    if (selectedIds.size > 0) {
-      setAddingToQuiz(true);
-      try {
-        await quizCompositionApi.addQuestions(createdQuizId, [...selectedIds]);
-        toast(
-          `${selectedIds.size} question${selectedIds.size > 1 ? "s" : ""} added.`,
-          "success",
-        );
-      } catch (err) {
-        toast(err.message || "Couldn't add some questions.", "error");
-      } finally {
-        setAddingToQuiz(false);
-      }
-    }
-    onSaved();
-    onClose();
-  }
-
-  const filteredBank = bankQuestions.filter((q) =>
-    q.questionText.toLowerCase().includes(bankSearch.toLowerCase()),
-  );
-
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={isEdit ? "Edit quiz" : step === 1 ? "New quiz" : "Add questions"}
+      title={isEdit ? "Edit quiz" : step === 2 ? "Add questions" : cloneSource ? "Clone quiz" : "New quiz"}
       width={880}
     >
       {step === 1 ? (
@@ -1565,26 +1609,45 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
                 alignItems: "end",
               }}
             >
-              <div>
-                <label style={{ ...FIELD_LABEL, fontSize: 14 }}>
-                  Visibility
-                </label>
-                <select
-                  value={visibility}
-                  onChange={(e) => setVisibility(e.target.value)}
-                  style={{
-                    ...INPUT_BASE,
-                    appearance: "none",
-                    cursor: "pointer",
-                    fontSize: 14,
-                  }}
-                >
-                  {VISIBILITY_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
+            <div>
+              <label style={{ ...FIELD_LABEL, fontSize: 14 }}>
+                Visibility
+              </label>
+
+                <div style={{ position: "relative" }}>
+                  <select
+                    value={visibility}
+                    onChange={(e) => setVisibility(e.target.value)}
+                    style={{
+                      ...INPUT_BASE,
+                      appearance: "none",
+                      cursor: "pointer",
+                      fontSize: 14,
+                      paddingRight: 36,
+                      width: "100%",
+                    }}
+                  >
+                    {VISIBILITY_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+
+              <ChevronDown
+                size={18}
+                color="#64748b"
+                strokeWidth={2}
+                style={{
+                  position: "absolute",
+                  right: 12,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  pointerEvents: "none",
+                  zIndex: 10,
+                }}
+              />
+              </div>
               </div>
               <div>
                 <label style={{ ...FIELD_LABEL, fontSize: 14 }}>
@@ -1788,237 +1851,13 @@ function QuizFormModal({ open, onClose, quiz, onSaved }) {
           </div>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          <p
-            style={{
-              margin: 0,
-              fontSize: 14,
-              color: T.textMuted,
-              lineHeight: 1.7,
-            }}
-          >
-            Select questions from your bank to include in this quiz. You can
-            always add more later.
-          </p>
-
-          {showInlineCreate ? (
-            <div
-              style={{
-                background: T.pageBg,
-                border: `1.5px solid ${T.primary}40`,
-                borderRadius: 14,
-                padding: 22,
-              }}
-            >
-              <div
-                style={{
-                  ...SECTION_LABEL_STYLE,
-                  color: T.primary,
-                  marginBottom: 16,
-                }}
-              >
-                Create new question
-              </div>
-              <QuestionForm
-                onSave={handleInlineCreate}
-                onCancel={() => setShowInlineCreate(false)}
-                saveLabel="Create & add to quiz"
-              />
-            </div>
-          ) : (
-            <div style={{ display: "flex", gap: 12 }}>
-              <button
-                type="button"
-                onClick={() => setShowInlineCreate(true)}
-                style={{
-                  flex: 1,
-                  background: `${T.primary}0d`,
-                  border: `1.5px dashed ${T.primary}50`,
-                  borderRadius: 12,
-                  color: T.primary,
-                  fontSize: 14,
-                  fontWeight: 600,
-                  padding: "14px 18px",
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                  textAlign: "left",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                }}
-              >
-                <Plus size={17} /> Create a new question
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowBulkUpload(true)}
-                style={{
-                  background: `${T.primary}0d`,
-                  border: `1.5px dashed ${T.primary}50`,
-                  borderRadius: 12,
-                  color: T.primary,
-                  fontSize: 14,
-                  fontWeight: 600,
-                  padding: "14px 18px",
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                }}
-              >
-                <Upload size={17} /> Bulk upload questions
-              </button>
-            </div>
-          )}
-
-          <input
-            value={bankSearch}
-            onChange={(e) => setBankSearch(e.target.value)}
-            placeholder="Search question bank…"
-            style={{ ...INPUT_BASE, fontSize: 14 }}
-          />
-
-          {loadingBank ? (
-            <div style={{ textAlign: "center", padding: 28 }}>
-              <Spinner />
-            </div>
-          ) : (
-            <div
-              style={{
-                maxHeight: 340,
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
-              {filteredBank.length === 0 && (
-                <p
-                  style={{
-                    color: T.textMuted,
-                    fontSize: 14,
-                    textAlign: "center",
-                    padding: 24,
-                  }}
-                >
-                  {bankQuestions.length === 0
-                    ? "No questions in bank yet."
-                    : "No matches."}
-                </p>
-              )}
-              {filteredBank.map((q) => {
-                const sel = selectedIds.has(q.id);
-                return (
-                  <div
-                    key={q.id}
-                    onClick={() =>
-                      setSelectedIds((prev) => {
-                        const n = new Set(prev);
-                        sel ? n.delete(q.id) : n.add(q.id);
-                        return n;
-                      })
-                    }
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-start",
-                      gap: 14,
-                      padding: "13px 16px",
-                      borderRadius: 12,
-                      background: sel ? `${T.primary}12` : T.pageBg,
-                      border: `1.5px solid ${sel ? T.primary + "60" : T.cardBorder}`,
-                      cursor: "pointer",
-                      transition: "all 0.12s",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 22,
-                        height: 22,
-                        borderRadius: 6,
-                        border: `2px solid ${sel ? T.primary : T.cardBorder}`,
-                        background: sel ? T.primary : "transparent",
-                        flexShrink: 0,
-                        marginTop: 1,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        transition: "all 0.12s",
-                      }}
-                    >
-                      {sel && <Check size={12} color="#000" strokeWidth={3} />}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 14,
-                          color: T.textPrimary,
-                          lineHeight: 1.55,
-                          marginBottom: 5,
-                        }}
-                      >
-                        {q.questionText}
-                      </div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <Badge
-                          label={typeLabel(q.questionType)}
-                          customColors={T.neutral}
-                        />
-                        {q.options?.length > 0 && (
-                          <span style={{ fontSize: 12, color: T.textMuted }}>
-                            {q.options.length} options
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div
-            style={{
-              paddingTop: 14,
-              borderTop: `1px solid ${T.cardBorder}`,
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
-          >
-            <span style={{ fontSize: 13, color: T.textMuted }}>
-              {selectedIds.size > 0
-                ? `${selectedIds.size} question${selectedIds.size > 1 ? "s" : ""} selected`
-                : "None selected"}
-            </span>
-            <div style={{ display: "flex", gap: 10 }}>
-              <Button
-                variant="ghost"
-                onClick={finishStep2}
-                disabled={addingToQuiz}
-              >
-                Skip for now
-              </Button>
-              <Button
-                onClick={finishStep2}
-                disabled={addingToQuiz || selectedIds.size === 0}
-              >
-                {addingToQuiz ? (
-                  <Spinner size={15} color="#fff" />
-                ) : (
-                  `Add ${selectedIds.size} & finish`
-                )}
-              </Button>
-            </div>
-          </div>
-        </div>
+        <QuestionPicker
+          quizId={createdQuizId}
+          initialIds={cloneSource?.questionIds ?? []}
+          onSaved={onSaved}
+          onClose={onClose}
+        />
       )}
-      <BulkUploadQuestionsModal
-        open={showBulkUpload}
-        onClose={() => setShowBulkUpload(false)}
-        onSuccess={handleBulkCreated}
-      />
     </Modal>
   );
 }
@@ -2173,202 +2012,237 @@ function GroupAssignModal({ open, onClose, quiz, onSaved }) {
   );
 }
 
-// ─── AddQuestionsModal ────────────────────────────────────────────────────────
-
-function AddQuestionsModal({ open, onClose, quiz, alreadyInQuiz, onSaved }) {
-  const [questions, setQuestions] = useState([]);
-  const [selected, setSelected] = useState(new Set());
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
-  const [showCreate, setShowCreate] = useState(false);
+function QuestionPicker({ quizId, initialIds, existing = false, onSaved, onClose }) {
+  const [bankQuestions, setBankQuestions] = useState(null);
+  const [loadingBank, setLoadingBank] = useState(true);
+  const [selectedIds, setSelectedIds] = useState(() => new Set(initialIds));
+  const [reviewing, setReviewing] = useState(initialIds.length > 0);
+  const [bankSearch, setBankSearch] = useState("");
+  const [showInlineCreate, setShowInlineCreate] = useState(false);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
+  const [addingToQuiz, setAddingToQuiz] = useState(false);
+
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!open) return;
-    setLoading(true);
-    setSelected(new Set());
-    setSearch("");
+    let active = true;
+    setLoadingBank(true);
     setError("");
-    setShowCreate(false);
-    setShowBulkUpload(false);
-    questionApi
-      .getAll()
-      .then((q) => setQuestions(q ?? []))
-      .catch((e) => setError(e.message || "Failed."))
-      .finally(() => setLoading(false));
-  }, [open]);
-
-  const alreadyIds = new Set(
-    (alreadyInQuiz ?? []).map((m) => m.questionId ?? m.question?.id),
-  );
-  const filtered = questions.filter(
-    (q) =>
-      !alreadyIds.has(q.id) &&
-      q.questionText.toLowerCase().includes(search.toLowerCase()),
-  );
+    questionApi.getAll()
+      .then((questions) => {
+        if (active) setBankQuestions(questions ?? []);
+      })
+      .catch(() => {
+        if (active) setError("Could not load the question bank.");
+      })
+      .finally(() => {
+        if (active) setLoadingBank(false);
+      });
+    return () => { active = false; };
+  }, [attempt]);
 
   async function handleInlineCreate(data) {
     const q = await questionApi.create(data);
     toast("Question created.", "success");
-    setQuestions((prev) => [q, ...prev]);
-    setSelected((prev) => new Set([...prev, q.id]));
-    setShowCreate(false);
+    setBankQuestions((prev) => [q, ...prev]);
+    setSelectedIds((prev) => new Set([...prev, q.id]));
+    setShowInlineCreate(false);
   }
 
   function handleBulkCreated(created) {
     if (created && created.length > 0) {
-      setQuestions((prev) => [...created, ...prev]);
-      setSelected((prev) => {
+      setBankQuestions((prev) => [...created, ...prev]);
+      setSelectedIds((prev) => {
         const next = new Set(prev);
         created.forEach((q) => next.add(q.id));
         return next;
       });
       toast(
-        `Imported ${created.length} question${created.length > 1 ? "s" : ""} and selected.`,
+        `Imported ${created.length} question${created.length > 1 ? "s" : ""} and added to quiz selection.`,
         "success",
       );
     }
   }
 
-  async function addSelected() {
-    if (selected.size === 0) return;
-    setSaving(true);
+  const ids = [...selectedIds];
+  const changed = existing
+    ? ids.length !== initialIds.length || ids.some((id, i) => id !== initialIds[i])
+    : ids.length > 0;
+
+  async function saveSelection() {
+    setAddingToQuiz(true);
     setError("");
     try {
-      await quizCompositionApi.addQuestions(quiz.id, [...selected]);
-      toast(
-        `${selected.size} question${selected.size > 1 ? "s" : ""} added.`,
-        "success",
-      );
+      if (existing) {
+        await quizCompositionApi.replaceQuestions(quizId, ids, initialIds);
+      } else {
+        await quizCompositionApi.addQuestions(quizId, ids);
+      }
+      toast("Quiz questions saved.", "success");
       onSaved();
       onClose();
     } catch (err) {
-      setError(err.message || "Failed to add questions.");
+      setError(err.message || "Could not save questions.");
     } finally {
-      setSaving(false);
+      setAddingToQuiz(false);
     }
   }
 
+  if (loadingBank) return <Spinner />;
+  if (!bankQuestions) {
+    return <Button onClick={() => setAttempt(attempt + 1)}>{error} Retry</Button>;
+  }
+
+  const filteredBank = bankQuestions.filter((q) =>
+    q.questionText.toLowerCase().includes(bankSearch.toLowerCase()),
+  );
+
   return (
-    <Modal open={open} onClose={onClose} title="Add questions" width={820}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        {showCreate ? (
-          <div
-            style={{
-              background: T.pageBg,
-              border: `1.5px solid ${T.primary}40`,
-              borderRadius: 14,
-              padding: 22,
-            }}
-          >
+    <>
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", gap: 24, borderBottom: `1px solid ${T.cardBorder}` }}>
+          {[
+            [true, "Selected Questions", selectedIds.size],
+            [false, "Question Bank", bankQuestions.length],
+          ].map(([review, label, count]) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={reviewing === review}
+              onClick={() => setReviewing(review)}
+              style={{
+                background: "transparent", border: 0, cursor: "pointer",
+                fontFamily: "inherit", fontSize: 14, fontWeight: 700,
+                padding: "8px 0 12px", marginBottom: -1,
+                color: reviewing === review ? T.primary : T.textMuted,
+                borderBottom: `3px solid ${reviewing === review ? T.primary : "transparent"}`,
+              }}
+            >
+              {label} ({count})
+            </button>
+          ))}
+        </div>
+
+        {reviewing && (
+          <SelectedQuestions
+            questions={bankQuestions}
+            selectedIds={selectedIds}
+            setSelectedIds={setSelectedIds}
+            onBrowse={() => setReviewing(false)}
+          />
+        )}
+        <div style={{ display: reviewing ? "none" : "grid", gap: 18 }}>
+          {showInlineCreate ? (
             <div
               style={{
-                ...SECTION_LABEL_STYLE,
-                color: T.primary,
-                marginBottom: 16,
+                background: T.pageBg,
+                border: `1.5px solid ${T.primary}40`,
+                borderRadius: 14,
+                padding: 22,
               }}
             >
-              Create new question
+              <div
+                style={{
+                  ...SECTION_LABEL_STYLE,
+                  color: T.primary,
+                  marginBottom: 16,
+                }}
+              >
+                Create new question
+              </div>
+              <QuestionForm
+                onSave={handleInlineCreate}
+                onCancel={() => setShowInlineCreate(false)}
+                saveLabel="Create & add to quiz"
+              />
             </div>
-            <QuestionForm
-              onSave={handleInlineCreate}
-              onCancel={() => setShowCreate(false)}
-              saveLabel="Create & select"
-            />
-          </div>
-        ) : (
-          <div style={{ display: "flex", gap: 12 }}>
-            <button
-              type="button"
-              onClick={() => setShowCreate(true)}
-              style={{
-                flex: 1,
-                background: `${T.primary}0d`,
-                border: `1.5px dashed ${T.primary}50`,
-                borderRadius: 12,
-                color: T.primary,
-                fontSize: 14,
-                fontWeight: 600,
-                padding: "14px 18px",
-                cursor: "pointer",
-                fontFamily: "inherit",
-                textAlign: "left",
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-              }}
-            >
-              <Plus size={17} /> Create a new question
-            </button>
+          ) : (
+            <div style={{ display: "flex", gap: 12 }}>
+              <button
+                type="button"
+                onClick={() => setShowInlineCreate(true)}
+                style={{
+                  flex: 1,
+                  background: `${T.primary}0d`,
+                  border: `1.5px dashed ${T.primary}50`,
+                  borderRadius: 12,
+                  color: T.primary,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  padding: "14px 18px",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  textAlign: "left",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                }}
+              >
+                <Plus size={17} /> Create a new question
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShowBulkUpload(true)}
-              style={{
-                background: `${T.primary}0d`,
-                border: `1.5px dashed ${T.primary}50`,
-                borderRadius: 12,
-                color: T.primary,
-                fontSize: 14,
-                fontWeight: 600,
-                padding: "14px 18px",
-                cursor: "pointer",
-                fontFamily: "inherit",
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-              }}
-            >
-              <Upload size={17} /> Bulk upload questions
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => setShowBulkUpload(true)}
+                style={{
+                  background: `${T.primary}0d`,
+                  border: `1.5px dashed ${T.primary}50`,
+                  borderRadius: 12,
+                  color: T.primary,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  padding: "14px 18px",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                }}
+              >
+                <Upload size={17} /> Bulk upload questions
+              </button>
+            </div>
+          )}
 
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search bank…"
-          style={{ ...INPUT_BASE, fontSize: 14 }}
-        />
+          <input
+            value={bankSearch}
+            onChange={(e) => setBankSearch(e.target.value)}
+            placeholder="Search question bank…"
+            style={{ ...INPUT_BASE, fontSize: 14 }}
+          />
 
-        {loading ? (
-          <div style={{ textAlign: "center", padding: 28 }}>
-            <Spinner />
-          </div>
-        ) : (
           <div
             style={{
-              maxHeight: 400,
+              maxHeight: 340,
               overflowY: "auto",
               display: "flex",
               flexDirection: "column",
               gap: 8,
             }}
           >
-            {filtered.length === 0 && (
+            {filteredBank.length === 0 && (
               <p
                 style={{
                   color: T.textMuted,
                   fontSize: 14,
                   textAlign: "center",
-                  padding: 28,
+                  padding: 24,
                 }}
               >
-                {questions.length === 0
-                  ? "No questions in bank."
-                  : "All added or no matches."}
+                {bankQuestions.length === 0
+                  ? "No questions in bank yet."
+                  : "No matches."}
               </p>
             )}
-            {filtered.map((q) => {
-              const sel = selected.has(q.id);
+            {filteredBank.map((q) => {
+              const sel = selectedIds.has(q.id);
               return (
                 <div
                   key={q.id}
                   onClick={() =>
-                    setSelected((p) => {
-                      const n = new Set(p);
+                    setSelectedIds((prev) => {
+                      const n = new Set(prev);
                       sel ? n.delete(q.id) : n.add(q.id);
                       return n;
                     })
@@ -2397,6 +2271,7 @@ function AddQuestionsModal({ open, onClose, quiz, alreadyInQuiz, onSaved }) {
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
+                      transition: "all 0.12s",
                     }}
                   >
                     {sel && <Check size={12} color="#000" strokeWidth={3} />}
@@ -2422,29 +2297,20 @@ function AddQuestionsModal({ open, onClose, quiz, alreadyInQuiz, onSaved }) {
                           Timer: {q.customTimer}s
                         </span>
                       )}
+                      {q.options?.length > 0 && (
+                        <span style={{ fontSize: 12, color: T.textMuted }}>
+                          {q.options.length} options
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
               );
             })}
           </div>
-        )}
+        </div>
 
-        {error && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              color: T.danger.text,
-              fontSize: 13,
-            }}
-          >
-            <AlertCircle size={14} />
-            {error}
-          </div>
-        )}
-
+        {error && <div role="alert" style={{ color: T.danger.text }}>{error}</div>}
         <div
           style={{
             paddingTop: 14,
@@ -2455,22 +2321,29 @@ function AddQuestionsModal({ open, onClose, quiz, alreadyInQuiz, onSaved }) {
           }}
         >
           <span style={{ fontSize: 13, color: T.textMuted }}>
-            {selected.size > 0
-              ? `${selected.size} selected`
-              : "Select questions to add"}
+            {selectedIds.size > 0
+              ? `${selectedIds.size} question${selectedIds.size > 1 ? "s" : ""} selected`
+              : "None selected"}
           </span>
           <div style={{ display: "flex", gap: 10 }}>
-            <Button variant="ghost" onClick={onClose} disabled={saving}>
-              Cancel
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (!existing) onSaved();
+                onClose();
+              }}
+              disabled={addingToQuiz}
+            >
+              {existing ? "Cancel" : "Skip for now"}
             </Button>
             <Button
-              onClick={addSelected}
-              disabled={saving || selected.size === 0}
+              onClick={saveSelection}
+              disabled={addingToQuiz || !changed}
             >
-              {saving ? (
+              {addingToQuiz ? (
                 <Spinner size={15} color="#fff" />
               ) : (
-                `Add ${selected.size || ""}`.trim()
+                existing ? "Save changes" : `Add ${selectedIds.size} & finish`
               )}
             </Button>
           </div>
@@ -2481,19 +2354,21 @@ function AddQuestionsModal({ open, onClose, quiz, alreadyInQuiz, onSaved }) {
         onClose={() => setShowBulkUpload(false)}
         onSuccess={handleBulkCreated}
       />
-    </Modal>
+    </>
   );
 }
 
 // ─── QuizDetailModal ──────────────────────────────────────────────────────────
 
-function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
+function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) {
+  const [questionsReady, setQuestionsReady] = useState(false);
   const [quizQuestions, setQuizQuestions] = useState([]);
   const [loadingQs, setLoadingQs] = useState(false);
   const [showAddQs, setShowAddQs] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [publishLoading, setPublishLoading] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
   const [testRuntimeLoading, setTestRuntimeLoading] = useState(false); // TEST-ONLY: remove with the "Test Runtime" button
   const [confirmStartNow, setConfirmStartNow] = useState(false);
   const [viewQuestion, setViewQuestion] = useState(null);
@@ -2509,11 +2384,13 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
   const fetchQuizQuestions = useCallback(async () => {
     if (!quiz) return;
     setLoadingQs(true);
+    setQuestionsReady(false);
     try {
       setQuizQuestions((await quizCompositionApi.getQuestions(quiz.id)) ?? []);
       setOrderDirty(false);
+      setQuestionsReady(true);
     } catch {
-      /* non-fatal */
+      toast("Could not load quiz questions. Reopen the quiz to retry.", "error");
     } finally {
       setLoadingQs(false);
     }
@@ -2588,6 +2465,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
         await quizApi.unpublish(quiz.id);
         toast("Moved to draft.", "success");
       }
+      setPendingAction(null);
       onQuizUpdated();
     } catch (err) {
       toast(err.message || "Action failed.", "error");
@@ -2748,7 +2626,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
             <Button
               size="sm"
               variant="success"
-              onClick={handlePublishToggle}
+              onClick={() => setPendingAction("schedule")}
               disabled={publishLoading}
             >
               {publishLoading ? <Spinner size={13} /> : "Schedule quiz"}
@@ -2758,10 +2636,23 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
             <Button
               size="sm"
               variant="warning"
-              onClick={handlePublishToggle}
+              onClick={() => setPendingAction("draft")}
               disabled={publishLoading}
             >
               {publishLoading ? <Spinner size={13} /> : "Move to draft"}
+            </Button>
+          )}
+          {status === "COMPLETED" && (
+            <Button
+              size="sm"
+              disabled={!questionsReady}
+              onClick={() => onClone({
+                quiz,
+                questionIds: quizQuestions.map((m) => m.questionId ?? m.question.id),
+              })}
+            >
+              <Copy size={14} style={{ marginRight: 5 }} />
+              Clone quiz
             </Button>
           )}
           {(status === "LIVE" || status === "COMPLETED") && (
@@ -2853,7 +2744,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
             )}
           </div>
           {canEditContent && !orderDirty && (
-            <Button size="sm" onClick={() => setShowAddQs(true)}>
+            <Button size="sm" disabled={!questionsReady || loadingQs} onClick={() => setShowAddQs(true)}>
               <Plus size={14} style={{ marginRight: 5 }} />
               Add questions
             </Button>
@@ -3104,13 +2995,17 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
         }}
         readOnly={!canEditContent}
       />
-      <AddQuestionsModal
-        open={showAddQs}
-        onClose={() => setShowAddQs(false)}
-        quiz={quiz}
-        alreadyInQuiz={quizQuestions}
-        onSaved={fetchQuizQuestions}
-      />
+      {showAddQs && (
+        <Modal open onClose={() => setShowAddQs(false)} title="Add questions" width={880}>
+          <QuestionPicker
+            existing
+            quizId={quiz.id}
+            initialIds={quizQuestions.map((m) => m.questionId ?? m.question.id)}
+            onClose={() => setShowAddQs(false)}
+            onSaved={fetchQuizQuestions}
+          />
+        </Modal>
+      )}
       <GroupAssignModal
         open={showGroups}
         onClose={() => setShowGroups(false)}
@@ -3122,6 +3017,33 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, role }) {
         onClose={() => setShowEdit(false)}
         quiz={quiz}
         onSaved={onQuizUpdated}
+      />
+      <ConfirmModal
+        open={
+          (pendingAction === "schedule" && meta.canPublish) ||
+          (pendingAction === "draft" && meta.canUnpublish)
+        }
+        onClose={() => !publishLoading && setPendingAction(null)}
+        onConfirm={handlePublishToggle}
+        title={meta.canPublish ? "Schedule quiz?" : "Move quiz to draft?"}
+        message={
+          <>
+            <strong style={{ display: "block", color: T.textPrimary, overflowWrap: "anywhere" }}>
+              {quiz.title}
+            </strong>
+            <span style={{ display: "block", marginBottom: 12, color: T.textMuted }}>
+              {formatSchedule(quiz.scheduledStartTime)}
+            </span>
+            {meta.canPublish
+              ? quiz.visibility === "PUBLIC"
+                ? "Users can see the quiz as soon as you schedule it."
+                : "Users in the assigned groups can see the quiz as soon as you schedule it."
+              : "Moving the quiz to draft cancels its schedule and hides it from users until rescheduled."}
+          </>
+        }
+        confirmLabel={meta.canPublish ? "Schedule quiz" : "Move to draft"}
+        loading={publishLoading}
+        danger={false}
       />
       <ConfirmModal
         open={confirmStartNow}
@@ -3761,6 +3683,7 @@ export default function QuizzesPage() {
   const [quizzes, setQuizzes] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedQuiz, setSelectedQuiz] = useState(null);
+  const [cloneSource, setCloneSource] = useState(null);
   const [showNewQuiz, setShowNewQuiz] = useState(false);
   const [activeTab, setActiveTab] = useState("quizzes");
 
@@ -3867,12 +3790,21 @@ export default function QuizzesPage() {
       {activeTab === "bank" && <QuestionBankPanel />}
 
       <QuizFormModal
-        open={showNewQuiz}
-        onClose={() => setShowNewQuiz(false)}
+        open={showNewQuiz || !!cloneSource}
+        cloneSource={cloneSource}
+        onClose={() => {
+          setShowNewQuiz(false);
+          setCloneSource(null);
+        }}
         quiz={null}
         onSaved={fetchQuizzes}
       />
       <QuizDetailModal
+        key={selectedQuiz?.id}
+        onClone={(source) => {
+          setSelectedQuiz(null);
+          setCloneSource(source);
+        }}
         open={!!selectedQuiz}
         onClose={() => setSelectedQuiz(null)}
         quiz={selectedQuiz}

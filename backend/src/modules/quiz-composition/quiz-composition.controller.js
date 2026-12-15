@@ -106,7 +106,27 @@ async function reorderQuizQuestions(req, res) {
   }
 }
 
+async function replaceQuizQuestions(req, res) {
+  try {
+    const { questionIds, originalIds } = req.body ?? {};
+    const data = await service.replaceQuizQuestions(
+      req.params.quizId,
+      questionIds,
+      originalIds,
+    );
+    return res.json({ success: true, data });
+  } catch (error) {
+    return res.status(error.statusCode ?? 400).json({
+      success: false,
+      message: error.code
+        ? "Could not save questions. Reopen the quiz and try again."
+        : error.message,
+    });
+  }
+}
+
 module.exports = {
+  replaceQuizQuestions,
   addQuestionsToQuiz,
   getQuizQuestions,
   removeQuestionFromQuiz,

@@ -172,6 +172,11 @@ export const analyticsApi = {
 
 // ── Quiz Composition API ────────────────────────────────────────────────────
 export const quizCompositionApi = {
+  replaceQuestions: (quizId, questionIds, originalIds) =>
+    request("PUT", `/quiz-composition/${quizId}/questions`, {
+      questionIds,
+      originalIds,
+    }),
   getQuestions: (quizId) =>
     request("GET", `/quiz-composition/${quizId}/questions`),
   addQuestions: (quizId, questionIds) =>
