@@ -1,4 +1,5 @@
 const prisma = require("../../config/prisma");
+const { tagLinks, questionInclude } = require("./question-tags");
 const imageService = require("../upload/image.service");
 
 /**
@@ -26,6 +27,7 @@ async function createQuestion(data, userId) {
   return prisma.$transaction(async (tx) => {
     const question = await tx.question.create({
       data: {
+        tags: { connect: tagLinks(data.tagIds) },
         questionText: data.questionText,
 
         questionType: data.questionType ?? "SINGLE_CORRECT",
@@ -47,19 +49,14 @@ async function createQuestion(data, userId) {
       })),
     });
 
-    return question;
+    return getQuestionById(question.id, tx);
   });
 }
 
 async function getQuestions() {
   return prisma.question.findMany({
     include: {
-      options: {
-        orderBy: {
-          orderIndex: "asc",
-        },
-      },
-
+      ...questionInclude,
       createdBy: {
         select: {
           id: true,
@@ -74,24 +71,20 @@ async function getQuestions() {
   });
 }
 
-async function getQuestionById(id) {
-  return prisma.question.findUnique({
+async function getQuestionById(id, db = prisma) {
+  return db.question.findUnique({
     where: { id },
 
-    include: {
-      options: {
-        orderBy: {
-          orderIndex: "asc",
-        },
-      },
-    },
+    include: questionInclude,
   });
 }
+
 async function updateQuestion(id, data) {
   const mediaUrl = await resolveMediaUrl(data);
 
   return prisma.$transaction(async (tx) => {
     const updateData = {};
+    if (data.tagIds !== undefined) updateData.tags = { set: tagLinks(data.tagIds) };
 
     if (data.questionText !== undefined)
       updateData.questionText = data.questionText;
@@ -126,7 +119,7 @@ async function updateQuestion(id, data) {
       });
     }
 
-    return getQuestionById(id);
+    return getQuestionById(id, tx);
   });
 }
 
@@ -150,11 +143,12 @@ async function deleteQuestion(id) {
 
 async function createQuestionsBulk(questionsList, userId) {
   return prisma.$transaction(async (tx) => {
-    const createdQuestions = [];
+    const createdIds = [];
 
     for (const qData of questionsList) {
       const question = await tx.question.create({
         data: {
+          tags: { connect: tagLinks(qData.tagIds) },
           questionText: qData.questionText.trim(),
           questionType: qData.questionType || "SINGLE_CORRECT",
           mediaUrl: qData.mediaUrl?.trim() || null,
@@ -181,19 +175,16 @@ async function createQuestionsBulk(questionsList, userId) {
         });
       }
 
-      const fullQuestion = await tx.question.findUnique({
-        where: { id: question.id },
-        include: {
-          options: {
-            orderBy: { orderIndex: "asc" },
-          },
-        },
-      });
-
-      createdQuestions.push(fullQuestion);
+      createdIds.push(question.id);
     }
 
-    return createdQuestions;
+    // Prisma does not guarantee the order of an IN query.
+    const questions = await tx.question.findMany({
+      where: { id: { in: createdIds } },
+      include: questionInclude,
+    });
+    const byId = new Map(questions.map(question => [question.id, question]));
+    return createdIds.map(id => byId.get(id));
   });
 }
 

@@ -133,9 +133,14 @@ export const quizApi = {
 // ── Question Bank API ───────────────────────────────────────────────────────
 // customTimer is optional (null = use quiz defaultTimer during playback)
 export const questionApi = {
+  tags: () => request("GET", "/question/tags"),
+  saveTag: (id, name) => id
+    ? request("PATCH", `/question/tags/${id}`, { name })
+    : request("POST", "/question/tags", { name }),
+  deleteTag: (id) => request("DELETE", `/question/tags/${id}`),
   getAll: () => request("GET", "/question"),
   getById: (id) => request("GET", `/question/${id}`),
-  // body: { questionText, questionType, options[], customTimer? }
+  // body: { questionText, questionType, options[], tagIds?, customTimer? }
   create: (body) => request("POST", "/question", body),
   bulkCreate: (questions) => request("POST", "/question/bulk", { questions }),
   update: (id, body) => request("PATCH", `/question/${id}`, body),

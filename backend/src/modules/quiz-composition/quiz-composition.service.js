@@ -1,4 +1,5 @@
 const prisma = require("../../config/prisma");
+const { questionInclude } = require("../question/question-tags");
 
 /** Add questions to a quiz */
 async function addQuestionsToQuiz(quizId, questionIds) {
@@ -82,15 +83,7 @@ async function getQuizQuestions(quizId) {
     },
 
     include: {
-      question: {
-        include: {
-          options: {
-            orderBy: {
-              orderIndex: "asc",
-            },
-          },
-        },
-      },
+      question: { include: questionInclude },
     },
 
     orderBy: {
