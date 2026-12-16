@@ -72,7 +72,7 @@ function GroupFormModal({ open, onClose, group, onSaved }) {
     } catch (err) {
       setError(
         err.message ||
-        (isEdit ? "Failed to update group" : "Failed to create group"),
+          (isEdit ? "Failed to update group" : "Failed to create group"),
       );
     } finally {
       setLoading(false);
@@ -681,7 +681,7 @@ export default function GroupsPage() {
                       color: T.primaryText,
                     }}
                   >
-                    {group.quizCount ?? group._count?.allowedQuizzes ?? "-"}
+                    {group.quizCount ?? "-"}
                   </div>
                   <div
                     style={{
@@ -692,7 +692,7 @@ export default function GroupsPage() {
                       marginTop: 2,
                     }}
                   >
-                    Quizzes Done
+                    Completed Quizzes
                   </div>
                 </div>
               </div>
