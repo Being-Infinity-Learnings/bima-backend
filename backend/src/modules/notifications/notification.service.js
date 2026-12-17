@@ -216,6 +216,42 @@ async function listNotifications() {
   });
 }
 
+// Delete a pending scheduled notification before it is dispatched.
+async function deleteNotification(id) {
+  const existing = await prisma.notification.findUnique({
+    where: { id },
+    select: { id: true, status: true },
+  });
+
+  if (!existing) {
+    const error = new Error("Notification not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (existing.status !== "PENDING") {
+    const error = new Error(
+      "Only pending scheduled notifications can be deleted",
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const deleted = await prisma.notification.deleteMany({
+    where: { id, status: "PENDING" },
+  });
+
+  if (deleted.count === 0) {
+    const error = new Error(
+      "Notification was already dispatched and cannot be deleted",
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  return { message: "Scheduled notification deleted" };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // User feed: /notifications/my
 //
@@ -380,6 +416,7 @@ module.exports = {
   sendNotification,
   dispatchPendingScheduled,
   listNotifications,
+  deleteNotification,
   getMyNotifications,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,

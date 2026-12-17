@@ -320,9 +320,56 @@ function ComposeModal({ open, onClose, groups, onSent, getToken }) {
   );
 }
 
+// ── Delete Confirm Modal ───────────────────────────────────────────────────
+
+function DeleteNotificationModal({ notif, onClose, onConfirm, deleting }) {
+  return (
+    <Modal
+      open={!!notif}
+      onClose={() => {
+        if (!deleting) onClose();
+      }}
+      title="Delete Scheduled Notification"
+      width={420}
+    >
+      <p style={{ color: T.textSecondary, fontSize: 14, margin: "0 0 12px" }}>
+        Do you want to delete it?
+      </p>
+      {notif && (
+        <div
+          style={{
+            background: T.pageBg,
+            border: `1px solid ${T.cardBorder}`,
+            borderRadius: 10,
+            padding: "10px 14px",
+            marginBottom: 22,
+          }}
+        >
+          <div style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary }}>
+            {notif.title}
+          </div>
+          {notif.sendAt && (
+            <div style={{ fontSize: 11, color: T.textMuted, marginTop: 4 }}>
+              Scheduled: {new Date(notif.sendAt).toLocaleString()}
+            </div>
+          )}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <Button variant="ghost" onClick={onClose} disabled={deleting}>
+          No
+        </Button>
+        <Button variant="danger" onClick={onConfirm} disabled={deleting}>
+          {deleting ? <Spinner size={14} color={T.danger.text} /> : "Yes"}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
 // ── History row ────────────────────────────────────────────────────────────
 
-function HistoryRow({ notif }) {
+function HistoryRow({ notif, onDelete }) {
   const typeInfo =
     NOTIF_TYPES.find((t) => t.value === notif.type) ?? NOTIF_TYPES[0];
   const statusColors = STATUS_COLORS[notif.status] ?? T.neutral;
@@ -400,8 +447,26 @@ function HistoryRow({ notif }) {
         </div>
       </div>
 
-      {/* Status badge */}
-      <Badge label={notif.status} customColors={statusColors} />
+      {/* Status badge & delete action for scheduled notifications */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          flexShrink: 0,
+        }}
+      >
+        <Badge label={notif.status} customColors={statusColors} />
+        {notif.status === "PENDING" && (
+          <Button
+            size="sm"
+            variant="danger"
+            onClick={() => onDelete(notif)}
+          >
+            Delete
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -414,6 +479,8 @@ export default function NotificationsPage() {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const getToken = useCallback(async () => {
@@ -444,6 +511,30 @@ export default function NotificationsPage() {
 
   const pendingCount = history.filter((n) => n.status === "PENDING").length;
   const sentCount = history.filter((n) => n.status === "SENT").length;
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await notifRequest(
+        "DELETE",
+        `/notifications/${deleteTarget.id}`,
+        null,
+        getToken,
+      );
+      toast("Scheduled notification deleted.", "success");
+      setDeleteTarget(null);
+      await loadHistory();
+    } catch (e) {
+      toast(e.message || "Failed to delete scheduled notification", "error");
+      if (e?.status === 400 || e?.status === 404 || e?.status === 409) {
+        setDeleteTarget(null);
+        await loadHistory();
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <div style={{ padding: "32px 40px", maxWidth: 900 }}>
@@ -556,7 +647,7 @@ export default function NotificationsPage() {
         ) : (
           <>
             {history.slice(0, visibleCount).map((n) => (
-              <HistoryRow key={n.id} notif={n} />
+              <HistoryRow key={n.id} notif={n} onDelete={setDeleteTarget} />
             ))}
             {visibleCount < history.length && (
               <div style={{ padding: "14px 16px", textAlign: "center" }}>
@@ -580,6 +671,14 @@ export default function NotificationsPage() {
         groups={groups}
         onSent={loadHistory}
         getToken={getToken}
+      />
+
+      {/* Delete confirmation modal */}
+      <DeleteNotificationModal
+        notif={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        deleting={deleting}
       />
     </div>
   );
