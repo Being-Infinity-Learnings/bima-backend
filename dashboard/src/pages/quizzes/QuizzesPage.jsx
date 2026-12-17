@@ -1137,7 +1137,7 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
           ? quiz.title.slice(0, LIMITS.quizTitle - suffix.length).trimEnd() + suffix
           : quiz?.title ?? "",
       );
-      setDescription(editingQuiz?.description ?? "");
+      setDescription(quiz?.description ?? "");
       setVisibility(quiz?.visibility ?? "PUBLIC");
       setDefaultTimer(String(quiz?.defaultTimer ?? 30));
       setScheduledStartTime(

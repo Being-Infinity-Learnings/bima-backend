@@ -6,7 +6,7 @@ import { Modal, Spinner } from "../../components/ui/index.jsx";
 import APP_CONFIG from "../../config/app.config.js";
 import { questionApi } from "../../services/api.service.js";
 import { useTags } from "./QuestionTags.jsx";
-import { hasSpreadsheetTags, parseAndValidateRow, importPayload } from "./bulkQuestions.js";
+import { readQuestionRows, hasSpreadsheetTags, parseAndValidateRow, importPayload } from "./bulkQuestions.js";
 import "./BulkUploadQuestionsModal.css";
 
 const LIMITS = APP_CONFIG.quiz?.limits ?? {
@@ -115,9 +115,7 @@ function BulkImport({ onClose, onSuccess }) {
     }
     setReading(true);
     try {
-      const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", sheets: 0 });
-      const sheet = workbook.Sheets[workbook.SheetNames[0]];
-      const records = sheet ? XLSX.utils.sheet_to_json(sheet, { defval: "" }) : [];
+      const records = readQuestionRows(await file.arrayBuffer());
       if (!records.length) throw new Error("The first sheet has no questions.");
       if (records.length > 500) throw new Error("Split this file into batches of up to 500 questions.");
       setFileName(file.name);

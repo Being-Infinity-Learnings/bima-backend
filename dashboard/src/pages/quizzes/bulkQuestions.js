@@ -1,4 +1,12 @@
+import * as XLSX from "xlsx";
 import { parseTags } from "./questionTags.js";
+
+export function readQuestionRows(data) {
+  // Keep CSV fields as text until each column is validated.
+  const workbook = XLSX.read(data, { type: "array", sheets: 0, raw: true });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  return sheet ? XLSX.utils.sheet_to_json(sheet, { defval: "" }) : [];
+}
 
 function getFieldValue(rawRow, aliases) {
   for (const alias of aliases) {
