@@ -692,7 +692,7 @@ export default function GroupsPage() {
                       marginTop: 2,
                     }}
                   >
-                    Quizzes
+                    Completed Quizzes
                   </div>
                 </div>
               </div>

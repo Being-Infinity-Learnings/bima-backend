@@ -25,13 +25,32 @@ async function createGroup({ name, description, createdById }) {
   });
 }
 
+const COMPLETED_GROUP_QUIZ_COUNT_FILTER = {
+  where: {
+    quiz: {
+      status: "COMPLETED",
+    },
+  },
+};
+
+function formatGroupWithQuizCount({ _count, ...group }) {
+  return {
+    ...group,
+    _count: {
+      members: _count.members,
+    },
+    quizCount: _count.allowedQuizzes,
+  };
+}
+
 async function getAllGroups() {
-  // Return a list of groups with a members count, newest first.
-  return prisma.group.findMany({
+  // Return a list of groups with member and completed-quiz counts, newest first.
+  const groups = await prisma.group.findMany({
     include: {
       _count: {
         select: {
           members: true,
+          allowedQuizzes: COMPLETED_GROUP_QUIZ_COUNT_FILTER,
         },
       },
     },
@@ -40,6 +59,8 @@ async function getAllGroups() {
       createdAt: "desc",
     },
   });
+
+  return groups.map(formatGroupWithQuizCount);
 }
 
 async function getGroupById(groupId) {
@@ -69,6 +90,7 @@ async function getGroupById(groupId) {
       _count: {
         select: {
           members: true,
+          allowedQuizzes: COMPLETED_GROUP_QUIZ_COUNT_FILTER,
         },
       },
     },
@@ -78,7 +100,7 @@ async function getGroupById(groupId) {
     throw new Error("Group not found");
   }
 
-  return group;
+  return formatGroupWithQuizCount(group);
 }
 
 async function addUserToGroup(groupId, userId) {
