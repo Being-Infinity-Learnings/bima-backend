@@ -330,4 +330,11 @@ router.patch(
   controller.reorderQuizQuestions,
 );
 
+router.put(
+  "/:quizId/questions",
+  auth,
+  allowRoles("ADMIN", "AUTHOR"),
+  controller.replaceQuizQuestions,
+);
+
 module.exports = router;

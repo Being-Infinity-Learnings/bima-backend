@@ -6,6 +6,12 @@ const auth = require("../../middleware/auth.middleware");
 const allowRoles = require("../../middleware/role.middleware");
 
 const controller = require("./question.controller");
+const { manageTags } = require("./question-tags");
+
+router.get("/tags", auth, allowRoles("ADMIN", "AUTHOR"), manageTags);
+router.post("/tags", auth, allowRoles("ADMIN"), manageTags);
+router.patch("/tags/:id", auth, allowRoles("ADMIN"), manageTags);
+router.delete("/tags/:id", auth, allowRoles("ADMIN"), manageTags);
 
 /**
  * @swagger

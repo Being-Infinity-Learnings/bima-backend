@@ -173,7 +173,15 @@ model Quiz {
   updatedAt DateTime @updatedAt
 }
 
+model QuestionTag {
+  id        String     @id @default(uuid())
+  name      String
+  key       String     @unique
+  questions Question[]
+}
+
 model Question {
+  tags QuestionTag[]
   id String @id @default(uuid())
 
   questionText String

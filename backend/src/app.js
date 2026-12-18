@@ -617,6 +617,13 @@ const options = {
         Question: {
           type: "object",
           properties: {
+            tags: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { id: { type: "string" }, name: { type: "string" } },
+              },
+            },
             id: {
               type: "string",
               format: "uuid",
@@ -682,6 +689,7 @@ const options = {
           type: "object",
           required: ["questionText", "questionType", "options"],
           properties: {
+            tagIds: { type: "array", items: { type: "string" }, description: "Existing question tag IDs. Send [] to clear." },
             questionText: {
               type: "string",
               example: "What is the capital of France?",
@@ -716,6 +724,7 @@ const options = {
           type: "object",
           description: "All fields are optional; supply only those to change.",
           properties: {
+            tagIds: { type: "array", items: { type: "string" }, description: "Existing question tag IDs. Send [] to clear." },
             questionText: {
               type: "string",
               example: "What is the capital of Germany?",
