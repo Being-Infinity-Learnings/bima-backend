@@ -65,7 +65,7 @@ async function handleStartQuiz(quizId) {
     return;
   }
 
-  await manager.withEngine(quizId, (engine) => engine.start());
+  await manager.start(quizId);
 }
 
 async function handlePhaseAction(quizId, action, questionIndex) {

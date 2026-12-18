@@ -6,6 +6,7 @@ const auth = require("../../middleware/auth.middleware");
 const allowRoles = require("../../middleware/role.middleware");
 
 const controller = require("./quiz.controller");
+router.use("/:id/viewer", require("./viewer.routes"));
 
 /**
  * @swagger

@@ -22,6 +22,8 @@
 //   quiz:{id}:submissions        - HASH, field=userId, value=JSON submission
 //                                  (current question only; cleared each
 //                                  time a new question starts)
+//   quiz:{id}:screen             - final slide after runtime cleanup
+//   quiz:{id}:viewer-link        - optional revocable public access token
 //   quiz:{id}:submissions:open   - id of the question currently accepting
 //                                  answers. Set when a question opens,
 //                                  deleted the instant finishQuestion()
@@ -37,7 +39,9 @@
 //                                  retried finishQuestion job never applies
 //                                  them twice.
 //   quiz:{id}:connected          - SET of connected userIds
+//   quiz:{id}:arrivals           - connected players ordered by arrival sequence
 const redis = require("../../config/redis");
+const { viewerSnapshot } = require("./viewer.snapshot");
 
 // The lock's own traffic (SET NX retries + release) gets a DEDICATED
 // connection, separate from `redis` above — same reasoning as BullMQ
@@ -147,7 +151,9 @@ end
 // inside the old registerParticipant, HSET, ZADD) plus a further
 // redundant SCARD from getRuntimeState() right after.
 const JOIN_SCRIPT = `
-redis.call("SADD", KEYS[1], ARGV[1])
+if redis.call("SADD", KEYS[1], ARGV[1]) == 1 then
+  redis.call("ZADD", KEYS[4], redis.call("INCR", KEYS[5]), ARGV[1])
+end
 
 if redis.call("HEXISTS", KEYS[2], ARGV[1]) == 0 then
   local entry = {
@@ -169,12 +175,16 @@ const COMPOSITE_MULTIPLIER = 1e13; // aggregateTimeMs is always << this
 function keys(quizId) {
   return {
     state: `quiz:${quizId}:state`,
+    screen: `quiz:${quizId}:screen`,
+    link: `quiz:${quizId}:viewer-link`,
     leaderboard: `quiz:${quizId}:leaderboard`,
     leaderboardMeta: `quiz:${quizId}:leaderboard:meta`,
     submissions: `quiz:${quizId}:submissions`,
     submissionsOpen: `quiz:${quizId}:submissions:open`,
     scoredQuestion: `quiz:${quizId}:scored-question`,
     connected: `quiz:${quizId}:connected`,
+    arrivals: `quiz:${quizId}:arrivals`,
+    arrivalSequence: `quiz:${quizId}:arrival-sequence`,
   };
 }
 
@@ -184,6 +194,16 @@ function compositeScore(score, aggregateTimeMs) {
 
 // ---- Core state (phase/timing/current question/results) ----
 
+const FINAL_VIEW_MS = 60 * 60 * 1000;
+
+function retainStandings(transaction, k, state, completedAt) {
+  const expiresAt = completedAt + FINAL_VIEW_MS;
+  const final = viewerSnapshot({ ...state, phase: "COMPLETED", phaseEndsAt: null });
+  transaction.set(k.screen, JSON.stringify({ ...final, expiresAt }), "PXAT", expiresAt);
+  // Expire only an existing link. A revoked token must never be recreated.
+  transaction.pexpireat(k.link, expiresAt);
+}
+
 // Every save bumps a version counter on the state itself. This is what
 // lets joinQuiz/disconnect broadcast to the room WITHOUT holding the
 // per-quiz lock (see runtime.manager.js's broadcastIfCurrent) — they can
@@ -192,7 +212,16 @@ function compositeScore(score, aggregateTimeMs) {
 // transition's own (still-locked) save+broadcast.
 async function saveState(quizId, state) {
   state.version = (state.version || 0) + 1;
-  await redis.set(keys(quizId).state, JSON.stringify(state));
+  const k = keys(quizId);
+  if (state.phase === "RESULTS") {
+    // Persist the actual rankings before teardown, including non-submitters
+    // and tie-breaks that cannot be reconstructed from submitted answers.
+    const transaction = redis.multi().set(k.state, JSON.stringify(state));
+    retainStandings(transaction, k, state, new Date(state.phaseEndsAt).getTime());
+    await transaction.exec();
+    return;
+  }
+  await redis.set(k.state, JSON.stringify(state));
 }
 
 async function loadState(quizId) {
@@ -208,9 +237,15 @@ async function stateExists(quizId) {
 // Remove every key associated with a quiz's runtime (state, leaderboard,
 // submissions, connected users). Called when moving a quiz back to DRAFT,
 // deleting it, or when a runtime completes.
-async function deleteAll(quizId) {
+async function deleteAll(quizId, completedState = null) {
   const k = keys(quizId);
-  await redis.del(
+  const transaction = redis.multi();
+  if (completedState) {
+    retainStandings(transaction, k, completedState, completedState.completedAt.getTime());
+  } else {
+    transaction.del(k.screen, k.link);
+  }
+  await transaction.del(
     k.state,
     k.leaderboard,
     k.leaderboardMeta,
@@ -218,7 +253,9 @@ async function deleteAll(quizId) {
     k.submissionsOpen,
     k.scoredQuestion,
     k.connected,
-  );
+    k.arrivals,
+    k.arrivalSequence,
+  ).exec();
 }
 
 // ---- Leaderboard ----
@@ -231,10 +268,12 @@ async function joinParticipant(quizId, userId, { fullName, profileImage }) {
 
   return redis.eval(
     JOIN_SCRIPT,
-    3,
+    5,
     k.connected,
     k.leaderboardMeta,
     k.leaderboard,
+    k.arrivals,
+    k.arrivalSequence,
     userId,
     fullName,
     profileImage ?? "",
@@ -433,7 +472,19 @@ async function recordSubmission(
 // joinParticipant()/JOIN_SCRIPT above, atomically with registration.
 
 async function removeConnected(quizId, userId) {
-  await redis.srem(keys(quizId).connected, userId);
+  const k = keys(quizId);
+  await redis.multi().srem(k.connected, userId).zrem(k.arrivals, userId).exec();
+}
+
+// Bound each lobby read even during a burst of hundreds of joins.
+async function lobbyPlayers(quizId) {
+  const k = keys(quizId);
+  const ids = await redis.zrevrange(k.arrivals, 0, 11);
+  if (!ids.length) return [];
+  const entries = await redis.hmget(k.leaderboardMeta, ...ids);
+  return entries.flatMap((raw, i) => raw
+    ? [{ userId: ids[i], fullName: JSON.parse(raw).fullName }]
+    : []);
 }
 
 async function connectedCount(quizId) {
@@ -486,6 +537,8 @@ async function withLock(
 }
 
 module.exports = {
+  FINAL_VIEW_MS,
+  keys,
   saveState,
   loadState,
   stateExists,
@@ -511,6 +564,7 @@ module.exports = {
 
   removeConnected,
   connectedCount,
+  lobbyPlayers,
 
   withLock,
 };
