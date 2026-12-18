@@ -12,6 +12,7 @@ import NoAccessPage from "./pages/auth/NoAccessPage.jsx";
 import DashboardPage from "./pages/dashboard/DashboardPage.jsx";
 import UsersPage from "./pages/users/UsersPage.jsx";
 import GroupsPage from "./pages/groups/GroupsPage.jsx";
+import ViewerPage from "./pages/quizzes/ViewerPage.jsx";
 import QuizzesPage from "./pages/quizzes/QuizzesPage.jsx";
 import { NotificationsPage } from "./pages/placeholder/PlaceholderPages.jsx";
 import AnalyticsPage from "./pages/analytics/AnalyticsPage.jsx";
@@ -22,6 +23,10 @@ export default function App() {
     <AuthProvider>
       <BrowserRouter>
         <Routes>
+          <Route path="/watch/:id" element={<ViewerPage shared />} />
+          <Route path="/present/:id" element={
+            <ProtectedRoute allowedRoles={["ADMIN"]}><ViewerPage /></ProtectedRoute>
+          } />
           {/* Public routes */}
           <Route
             path="/login"

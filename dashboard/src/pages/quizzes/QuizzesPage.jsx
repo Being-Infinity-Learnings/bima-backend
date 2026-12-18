@@ -1,3 +1,4 @@
+import ViewerControls from "./ViewerControls.jsx";
 import { Tags, TagAssignment, BankToolbar, TagManager } from "./QuestionTags.jsx";
 import { filterQuestions, questionPage } from "./questionTags.js";
 // Quiz management page for admins and authors.
@@ -2438,6 +2439,11 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
           )}
         </div>
       </div>
+
+      {role === "ADMIN" && (["SCHEDULED", "LIVE"].includes(status) ||
+        (status === "COMPLETED" && Date.now() - Date.parse(quiz.completedAt) < 3600000)) && (
+        <ViewerControls key={quiz.id} id={quiz.id} completed={status === "COMPLETED"} />
+      )}
 
       {quiz.description && (
         <p
