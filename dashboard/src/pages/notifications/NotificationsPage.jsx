@@ -74,6 +74,11 @@ const STATUS_COLORS = {
   FAILED: T.danger,
 };
 
+const DELIVERY_COLORS = {
+  SCHEDULED: { bg: "#312e81", text: "#e0e7ff", dot: "#818cf8" },
+  MANUAL: { bg: "#701a75", text: "#fae8ff", dot: "#e879f9" },
+};
+
 // How many history rows to show per page before the "Load more" button.
 const PAGE_SIZE = 10;
 
@@ -447,7 +452,7 @@ function HistoryRow({ notif, onDelete }) {
         </div>
       </div>
 
-      {/* Status badge & delete action for scheduled notifications */}
+      {/* Delivery mode tag, status badge & delete action for scheduled notifications */}
       <div
         style={{
           display: "flex",
@@ -456,6 +461,12 @@ function HistoryRow({ notif, onDelete }) {
           flexShrink: 0,
         }}
       >
+        <Badge
+          label={notif.sendAt ? "Scheduled" : "Manual"}
+          customColors={
+            notif.sendAt ? DELIVERY_COLORS.SCHEDULED : DELIVERY_COLORS.MANUAL
+          }
+        />
         <Badge label={notif.status} customColors={statusColors} />
         {notif.status === "PENDING" && (
           <Button
