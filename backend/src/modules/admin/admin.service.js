@@ -7,10 +7,14 @@ const imageService = require("../upload/image.service");
 // Helper to format user record with lean groups array
 function formatUserWithGroups(user) {
   if (!user) return null;
-  const { groupMemberships, ...rest } = user;
+  const { groupMemberships, quizSubmissions, ...rest } = user;
   return {
     ...rest,
     groups: groupMemberships ? groupMemberships.map((m) => m.group) : [],
+    lastParticipatedAt:
+      quizSubmissions && quizSubmissions.length > 0
+        ? quizSubmissions[0].submittedAt
+        : null,
   };
 }
 
@@ -24,6 +28,15 @@ const userGroupsInclude = {
     orderBy: {
       createdAt: "asc",
     },
+  },
+  quizSubmissions: {
+    select: {
+      submittedAt: true,
+    },
+    orderBy: {
+      submittedAt: "desc",
+    },
+    take: 1,
   },
 };
 
