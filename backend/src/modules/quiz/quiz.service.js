@@ -38,6 +38,7 @@ async function createQuiz(data, userId) {
   }
 
   const coverImageUrl = await resolveCoverImageUrl(data);
+  const visibility = data.visibility ?? "PUBLIC";
 
   return prisma.quiz.create({
     data: {
@@ -47,7 +48,9 @@ async function createQuiz(data, userId) {
 
       coverImageUrl: coverImageUrl ?? null,
 
-      visibility: data.visibility ?? "PUBLIC",
+      visibility,
+
+      streakEnabled: data.streakEnabled ?? (visibility === "PUBLIC"),
 
       defaultTimer: data.defaultTimer,
 
@@ -129,20 +132,28 @@ async function updateQuiz(id, data) {
     select: {
       status: true,
       scheduledStartTime: true,
+      actualStartTime: true,
       coinRewardMin: true,
       coinRewardMax: true,
     },
   });
 
   if (!existingQuiz) {
-    throw new Error("Quiz not found");
+    const error = new Error("Quiz not found");
+    error.statusCode = 404;
+    throw error;
   }
 
   // Only allow updates for DRAFT and SCHEDULED quizzes
-  if (existingQuiz.status !== "DRAFT" && existingQuiz.status !== "SCHEDULED") {
-    throw new Error(
-      "Quiz can only be edited when it is in DRAFT or SCHEDULED state",
+  if (
+    existingQuiz.actualStartTime !== null ||
+    (existingQuiz.status !== "DRAFT" && existingQuiz.status !== "SCHEDULED")
+  ) {
+    const error = new Error(
+      "Quiz can only be edited before it starts, in DRAFT or SCHEDULED state",
     );
+    error.statusCode = 409;
+    throw error;
   }
 
   const updateData = {};
@@ -154,6 +165,9 @@ async function updateQuiz(id, data) {
   }
   if (data.visibility !== undefined) {
     updateData.visibility = data.visibility;
+  }
+  if (data.streakEnabled !== undefined) {
+    updateData.streakEnabled = data.streakEnabled;
   }
   if (data.defaultTimer !== undefined) {
     updateData.defaultTimer = data.defaultTimer;
@@ -181,10 +195,23 @@ async function updateQuiz(id, data) {
     throw error;
   }
 
-  const updated = await prisma.quiz.update({
-    where: { id },
-    data: updateData,
-  });
+  // The runtime can begin between the initial read and this write. Include
+  // the observed editable status so the update cannot modify a live quiz.
+  let updated;
+  try {
+    updated = await prisma.quiz.update({
+      where: { id, status: existingQuiz.status, actualStartTime: null },
+      data: updateData,
+    });
+  } catch (error) {
+    if (error.code !== "P2025") throw error;
+
+    const conflict = new Error(
+      "Quiz status has changed. Reopen the quiz and try again.",
+    );
+    conflict.statusCode = 409;
+    throw conflict;
+  }
 
   // A DRAFT quiz has no BullMQ start job to touch. A SCHEDULED quiz does
   // — if its scheduledStartTime just changed, reschedule (cancel + add)
@@ -419,6 +446,8 @@ async function getMyQuizzes(user) {
 
       visibility: true,
 
+      streakEnabled: true,
+
       _count: {
         select: {
           quizQuestions: true,
@@ -498,6 +527,7 @@ async function getMyQuizById(quizId, user) {
       description: true,
       coverImageUrl: true,
       visibility: true,
+      streakEnabled: true,
       scheduledStartTime: true,
       defaultTimer: true,
       status: true,
@@ -567,6 +597,7 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
         title: true,
         completedAt: true,
         scheduledStartTime: true,
+        streakEnabled: true,
         _count: { select: { quizQuestions: true } },
       },
     }),
@@ -615,6 +646,7 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
         quizId: quiz.id,
         title: quiz.title,
         completedAt: quiz.completedAt ?? quiz.scheduledStartTime,
+        streakEnabled: quiz.streakEnabled,
         rank: myIndex === -1 ? null : myIndex + 1,
         totalParticipants: ranked.length,
         score: myIndex === -1 ? 0 : ranked[myIndex].score,

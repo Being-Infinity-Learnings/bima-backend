@@ -23,6 +23,7 @@ import {
   CalendarClock,
   ArrowRight,
   AlertCircle,
+  Flame,
   FlaskConical, // TEST-ONLY: used by the "Test Runtime" button, remove import if button is removed
 } from "lucide-react";
 import {
@@ -226,6 +227,59 @@ function VisibilityBadge({ visibility }) {
     <Badge label="Restricted" customColors={T.warning} />
   ) : (
     <Badge label="Public" customColors={T.info} />
+  );
+}
+
+function isStreakEnabled(quiz) {
+  return quiz?.streakEnabled ?? ((quiz?.visibility ?? "PUBLIC") === "PUBLIC");
+}
+
+function StreakEligibilityBadge({ quiz }) {
+  const enabled = isStreakEnabled(quiz);
+  return (
+    <Badge
+      label={enabled ? "Streak enabled" : "Streak disabled"}
+      customColors={enabled ? T.success : T.neutral}
+    />
+  );
+}
+
+function ToggleSwitch({ checked, onChange, label, disabled = false }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      style={{
+        width: 44,
+        height: 24,
+        borderRadius: 12,
+        border: "none",
+        background: checked ? T.primary : T.cardBorder,
+        cursor: disabled ? "not-allowed" : "pointer",
+        opacity: disabled ? 0.6 : 1,
+        position: "relative",
+        transition: "background 0.15s",
+        flexShrink: 0,
+      }}
+    >
+      <span
+        style={{
+          width: 18,
+          height: 18,
+          borderRadius: "50%",
+          background: "#fff",
+          position: "absolute",
+          top: 3,
+          left: checked ? 23 : 3,
+          transition: "left 0.15s",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+        }}
+      />
+    </button>
   );
 }
 
@@ -1117,6 +1171,9 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState("PUBLIC");
+  // New quizzes follow the visibility default until the user sets a preference.
+  const [streakPreference, setStreakPreference] = useState(null);
+  const streakEnabled = streakPreference ?? (visibility === "PUBLIC");
   const [defaultTimer, setDefaultTimer] = useState("30");
   const [scheduledStartTime, setScheduledStartTime] = useState(null);
   const [coverImageUrl, setCoverImageUrl] = useState(null);
@@ -1139,6 +1196,7 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
       );
       setDescription(quiz?.description ?? "");
       setVisibility(quiz?.visibility ?? "PUBLIC");
+      setStreakPreference(quiz ? isStreakEnabled(quiz) : null);
       setDefaultTimer(String(quiz?.defaultTimer ?? 30));
       setScheduledStartTime(
         cloneSource
@@ -1203,6 +1261,7 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
         title: title.trim(),
         description: description.trim() || null,
         visibility,
+        streakEnabled,
         defaultTimer: timer,
         scheduledStartTime: naiveLocalToUtcIso(scheduledStartTime),
         coinRewardsEnabled,
@@ -1452,6 +1511,48 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
               />
             </div>
 
+            <div
+              style={{
+                padding: "16px 18px",
+                borderRadius: 12,
+                border: `1.5px solid ${streakEnabled ? T.primary + "40" : T.cardBorder}`,
+                background: streakEnabled ? `${T.primary}08` : T.pageBg,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 600,
+                    color: T.textPrimary,
+                    marginBottom: 3,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Flame
+                    size={18}
+                    color={streakEnabled ? T.warning.dot : T.textMuted}
+                  />
+                  Counts toward streak
+                </div>
+                <div style={{ fontSize: 12, color: T.textMuted }}>
+                  Allow participants who submit an answer to earn daily streak credit.
+                </div>
+              </div>
+              <ToggleSwitch
+                label="Counts toward streak"
+                checked={streakEnabled}
+                onChange={setStreakPreference}
+                disabled={saving}
+              />
+            </div>
+
             {/* Coin Rewards */}
             <div
               style={{
@@ -1488,35 +1589,12 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
                     Award BI Coins to participants based on score
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCoinRewardsEnabled((v) => !v)}
-                  style={{
-                    width: 44,
-                    height: 24,
-                    borderRadius: 12,
-                    border: "none",
-                    background: coinRewardsEnabled ? T.primary : T.cardBorder,
-                    cursor: "pointer",
-                    position: "relative",
-                    transition: "background 0.15s",
-                    flexShrink: 0,
-                  }}
-                >
-                  <div
-                    style={{
-                      width: 18,
-                      height: 18,
-                      borderRadius: "50%",
-                      background: "#fff",
-                      position: "absolute",
-                      top: 3,
-                      left: coinRewardsEnabled ? 23 : 3,
-                      transition: "left 0.15s",
-                      boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
-                    }}
-                  />
-                </button>
+                <ToggleSwitch
+                  label="BI Coin rewards"
+                  checked={coinRewardsEnabled}
+                  onChange={setCoinRewardsEnabled}
+                  disabled={saving}
+                />
               </div>
 
               {coinRewardsEnabled && (
@@ -2302,6 +2380,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
           >
             <QuizStatusBadge quiz={quiz} />
             <VisibilityBadge visibility={quiz.visibility} />
+            <StreakEligibilityBadge quiz={quiz} />
             <span
               style={{
                 fontSize: 13,
@@ -2346,7 +2425,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-          {meta.canEdit && (
+          {meta.canEdit && canEditContent && (
             <Button
               size="sm"
               variant="secondary"
@@ -3063,6 +3142,7 @@ function QuizListPanel({ quizzes, loading, onSelect, onNew, onDeleted, role }) {
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <Badge label={meta.label} customColors={meta.colors} />
                     <VisibilityBadge visibility={quiz.visibility} />
+                    <StreakEligibilityBadge quiz={quiz} />
                     <span style={{ fontSize: 12, color: T.textMuted }}>
                       {quiz._count?.quizQuestions ?? 0} Qs
                     </span>
