@@ -89,6 +89,28 @@ async function listNotifications(req, res) {
   }
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Handler: deleteNotification(req, res)
+// - Deletes a pending scheduled notification by ID.
+async function deleteNotification(req, res) {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid notification id" });
+    }
+    const data = await svc.deleteNotification(id);
+    return res.json({ success: true, data });
+  } catch (e) {
+    return res
+      .status(e.statusCode || 500)
+      .json({ success: false, message: e.message });
+  }
+}
+
 // Handler: getMyNotifications(req, res)
 // - Returns the authenticated user's notification feed with filtering and pagination.
 async function getMyNotifications(req, res) {
@@ -127,5 +149,6 @@ module.exports = {
   unregisterToken,
   sendNotification,
   listNotifications,
+  deleteNotification,
   getMyNotifications,
 };
