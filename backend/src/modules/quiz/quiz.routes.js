@@ -36,6 +36,7 @@ const controller = require("./quiz.controller");
  *             description: "A fun quiz on general knowledge topics."
  *             defaultTimer: 30
  *             visibility: "PUBLIC"
+ *             streakEnabled: true
  *             scheduledStartTime: "2026-07-01T10:00:00.000Z"
  *             coinRewardsEnabled: true
  *             coinRewardMin: 5
@@ -55,6 +56,7 @@ const controller = require("./quiz.controller");
  *                 description: "A fun quiz on general knowledge topics."
  *                 coverImageUrl: null
  *                 visibility: "PUBLIC"
+ *                 streakEnabled: true
  *                 defaultTimer: 30
  *                 status: "DRAFT"
  *                 scheduledStartTime: "2026-07-01T10:00:00.000Z"
@@ -119,6 +121,7 @@ router.post("/", auth, allowRoles("ADMIN", "AUTHOR"), controller.createQuiz);
  *                   description: "A fun quiz on general knowledge topics."
  *                   coverImageUrl: null
  *                   visibility: "PUBLIC"
+ *                   streakEnabled: true
  *                   defaultTimer: 30
  *                   status: "DRAFT"
  *                   scheduledStartTime: "2026-07-01T10:00:00.000Z"
@@ -156,7 +159,7 @@ router.get("/", auth, allowRoles("ADMIN", "AUTHOR"), controller.getQuizzes);
  *     description: >
  *       Returns quizzes that the authenticated user can access based on quiz
  *       visibility and their group memberships. Only quizzes in SCHEDULED or
- *       LIVE state are returned.
+ *       LIVE state are returned. streakEnabled indicates configured streak eligibility.
  *     tags: [Quiz]
  *     security:
  *       - bearerAuth: []
@@ -176,6 +179,7 @@ router.get("/", auth, allowRoles("ADMIN", "AUTHOR"), controller.getQuizzes);
  *                   scheduledStartTime: "2026-07-01T10:00:00.000Z"
  *                   status: "LIVE"
  *                   visibility: "PUBLIC"
+ *                   streakEnabled: true
  *                   _count:
  *                     quizQuestions: 10
  *       401:
@@ -252,6 +256,9 @@ router.get("/my", auth, controller.getMyQuizzes);
  *                       scheduledStartTime:
  *                         type: string
  *                         format: date-time
+ *                       streakEnabled:
+ *                         type: boolean
+ *                         description: Whether this completed quiz was streak-enabled
  *                       _count:
  *                         type: object
  *                         properties:
@@ -331,6 +338,8 @@ router.get("/my/history", auth, controller.getMyHistory);
  *                       nullable: true
  *                     visibility:
  *                       type: string
+ *                     streakEnabled:
+ *                       type: boolean
  *                     scheduledStartTime:
  *                       type: string
  *                       format: date-time
@@ -416,6 +425,7 @@ router.get("/my/:quizId", auth, controller.getMyQuizById);
  *                 description: "A fun quiz on general knowledge topics."
  *                 coverImageUrl: null
  *                 visibility: "PUBLIC"
+ *                 streakEnabled: true
  *                 defaultTimer: 30
  *                 status: "SCHEDULED"
  *                 scheduledStartTime: "2026-07-01T10:00:00.000Z"
@@ -467,7 +477,9 @@ router.get("/:id", auth, allowRoles("ADMIN", "AUTHOR"), controller.getQuizById);
  *     summary: Update an existing quiz (partial update)
  *     description: >
  *       All body fields are optional — supply only the fields you want to change.
- *       `defaultTimer` must be > 0 if provided.
+ *       Quizzes can only be edited in DRAFT or SCHEDULED state.
+ *       `defaultTimer` must be > 0 if provided. Omitting streakEnabled preserves
+ *       the existing eligibility setting.
  *     tags: [Quiz]
  *     security:
  *       - bearerAuth: []
@@ -490,6 +502,7 @@ router.get("/:id", auth, allowRoles("ADMIN", "AUTHOR"), controller.getQuizById);
  *             title: "Updated Quiz Title"
  *             defaultTimer: 45
  *             visibility: "RESTRICTED"
+ *             streakEnabled: true
  *             coinRewardsEnabled: true
  *             coinRewardMin: 10
  *             coinRewardMax: 50
@@ -517,6 +530,18 @@ router.get("/:id", auth, allowRoles("ADMIN", "AUTHOR"), controller.getQuizById);
  *               $ref: '#/components/schemas/ErrorResponse'
  *       403:
  *         description: Insufficient role (requires ADMIN or AUTHOR)
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       404:
+ *         description: Quiz not found
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       409:
+ *         description: Quiz is no longer editable or changed status during the update
  *         content:
  *           application/json:
  *             schema:

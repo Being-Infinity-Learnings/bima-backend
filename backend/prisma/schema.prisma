@@ -50,6 +50,8 @@ model User {
   createdQuizzes   Quiz[]           @relation("QuizCreator")
   createdQuestions Question[]       @relation("QuestionCreator")
   quizSubmissions  QuizSubmission[]
+  streakDays       StreakDay[]
+  streakSummary    UserStreak?
 
   fcmTokens             FcmToken[]
   createdNotifications  Notification[] @relation("NotificationCreator")
@@ -159,6 +161,9 @@ model Quiz {
   coinRewardMin      Int     @default(5)
   coinRewardMax      Int     @default(25)
 
+  // Quiz creation defaults this to false for restricted quizzes.
+  streakEnabled Boolean @default(true)
+
   createdById String
 
   createdBy User @relation("QuizCreator", fields: [createdById], references: [id])
@@ -168,6 +173,7 @@ model Quiz {
   allowedGroups QuizAllowedGroup[]
 
   submissions QuizSubmission[]
+  streakDays  StreakDay[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -275,6 +281,33 @@ model QuizSubmission {
   @@index([questionId])
 }
 
+model StreakDay {
+  userId String
+  day    DateTime @db.Date // Calendar date in Asia/Kolkata
+
+  sourceQuizId String?
+  sourceQuiz   Quiz?   @relation(fields: [sourceQuizId], references: [id], onDelete: SetNull)
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  creditedAt DateTime @default(now())
+
+  @@id([userId, day])
+  @@index([sourceQuizId])
+}
+
+model UserStreak {
+  userId                String    @id
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currentStreak         Int       @default(0) // Consecutive days ending on lastParticipationDate
+  longestStreak         Int       @default(0)
+  lastParticipationDate DateTime? @db.Date
+}
+
+model StreakMilestone {
+  days       Int @id // Consecutive-day threshold
+  coinReward Int
+}
+
 model CoinTransaction {
   id String @id @default(uuid())
 
@@ -286,7 +319,7 @@ model CoinTransaction {
   type CoinTransactionType
 
   referenceType CoinReferenceType?
-  referenceId   String? // quiz or redemption id
+  referenceId   String? // quiz or redemption id, or streak milestone day threshold
 
   description String?
 
@@ -365,11 +398,13 @@ enum CoinTransactionType {
   REDEMPTION_DEBIT
   REDEMPTION_REFUND
   ADMIN_ADJUSTMENT
+  STREAK_REWARD
 }
 
 enum CoinReferenceType {
   QUIZ
   REDEMPTION
+  STREAK_MILESTONE
 }
 
 enum StoreItemStatus {

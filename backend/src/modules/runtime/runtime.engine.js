@@ -132,10 +132,16 @@ class RuntimeEngine {
     }
 
     try {
-      await prisma.quiz.update({
+      const quiz = await prisma.quiz.update({
         where: { id: this.quizId },
         data: { status: "LIVE", actualStartTime: new Date() },
+        select: { streakEnabled: true, scheduledStartTime: true },
       });
+      // A scheduled quiz may have been edited after its WAITING runtime was
+      // initialized. Capture the final eligibility and schedule at the
+      // transition to LIVE, before calculating the lobby duration.
+      this.runtime.quiz.streakEnabled = quiz.streakEnabled;
+      this.runtime.quiz.scheduledStartTime = quiz.scheduledStartTime;
     } catch (err) {
       if (err?.code !== "P2025") throw err;
       // Quiz was deleted between initialization and start — abort cleanly.
