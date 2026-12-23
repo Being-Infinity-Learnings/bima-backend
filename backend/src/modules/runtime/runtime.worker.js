@@ -1,9 +1,10 @@
 // Purpose: Single BullMQ worker for the merged "quiz-runtime" queue,
-// handling both kinds of job:
+// handling the following jobs:
 //   - "start-quiz": initializes the runtime + starts the engine when a
 //     scheduled quiz's (scheduledStartTime - lobby time) arrives.
 //   - phase-action jobs (enterQuestion / finishQuestion / enterLeaderboard /
 //     enterResults / complete): advance an already-running quiz's phase.
+//   - "process-quiz-streaks": process rewards from persisted submissions.
 //
 // Require this module once at process boot (see server.js) to start
 // consuming jobs. It's safe to run in the same process as the HTTP/socket
@@ -33,6 +34,7 @@ const loader = require("./runtime.loader");
 const manager = require("./runtime.manager");
 const store = require("./runtime.store");
 const RuntimeEngine = require("./runtime.engine");
+const { processQuizStreaks } = require("../streak/streak-processing.service");
 
 const QUEUE_NAME = "quiz-runtime";
 
@@ -112,6 +114,10 @@ const runtimeWorker = new Worker(
 
     if (job.name === "start-quiz") {
       return handleStartQuiz(quizId);
+    }
+
+    if (job.name === "process-quiz-streaks") {
+      return processQuizStreaks(quizId);
     }
 
     return handlePhaseAction(quizId, job.name, questionIndex);

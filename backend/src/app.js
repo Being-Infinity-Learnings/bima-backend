@@ -794,6 +794,11 @@ const options = {
               enum: ["PUBLIC", "RESTRICTED"],
               example: "PUBLIC",
             },
+            streakEnabled: {
+              type: "boolean",
+              description: "Whether participation in this quiz can count toward a daily streak",
+              example: true,
+            },
             defaultTimer: {
               type: "integer",
               description: "Default per-question timer in seconds",
@@ -862,6 +867,11 @@ const options = {
               default: "PUBLIC",
               example: "PUBLIC",
             },
+            streakEnabled: {
+              type: "boolean",
+              description: "Defaults to true for public quizzes and false for restricted quizzes when omitted",
+              example: true,
+            },
             defaultTimer: {
               type: "integer",
               minimum: 1,
@@ -896,6 +906,11 @@ const options = {
               type: "string",
               enum: ["PUBLIC", "RESTRICTED"],
               example: "RESTRICTED",
+            },
+            streakEnabled: {
+              type: "boolean",
+              description: "Quiz streak eligibility. Omit to preserve the existing setting, including when visibility changes. Editable before the quiz goes live.",
+              example: false,
             },
             defaultTimer: {
               type: "integer",
@@ -1172,6 +1187,8 @@ const analyticsRoutes = require("./modules/analytics/analytics.routes");
 
 const storeRoutes = require("./modules/store/store.routes");
 
+const streakRoutes = require("./modules/streak/streak.routes");
+
 const app = express();
 
 app.use(cors());
@@ -1205,5 +1222,7 @@ app.use("/runtime", runtimeRoutes);
 app.use("/analytics", analyticsRoutes);
 
 app.use("/store", storeRoutes);
+
+app.use("/streak", streakRoutes);
 
 module.exports = app;

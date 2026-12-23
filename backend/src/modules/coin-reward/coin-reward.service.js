@@ -11,6 +11,46 @@ function calculateCoins(scorePercent, min, max) {
   return Math.round(min + scorePercent * (max - min));
 }
 
+// Insert reward ledger entries and increment balances in the caller's
+// transaction. Only newly inserted entries affect the balance. A user may
+// earn several milestone rewards from a single streak credit.
+async function creditCoinTransactions(tx, transactions) {
+  if (transactions.length === 0) return [];
+
+  const userIds = [...new Set(transactions.map(({ userId }) => userId))].sort();
+  // Regular quiz rewards and streak rewards can overlap across workers.
+  // Acquire user locks in a consistent order before updating their balances.
+  await tx.$queryRaw`
+    SELECT id FROM "User"
+    WHERE id IN (${Prisma.join(userIds)})
+    ORDER BY id
+    FOR NO KEY UPDATE`;
+
+  const inserted = await tx.coinTransaction.createManyAndReturn({
+    data: transactions,
+    skipDuplicates: true,
+    select: { userId: true, amount: true, referenceId: true },
+  });
+  const totals = new Map();
+  for (const { userId, amount } of inserted) {
+    totals.set(userId, (totals.get(userId) ?? 0) + amount);
+  }
+
+  if (totals.size > 0) {
+    const values = Prisma.join(
+      [...totals].map(
+        ([userId, amount]) => Prisma.sql`(${userId}::text, ${amount}::int)`,
+      ),
+    );
+    await tx.$executeRaw`
+      UPDATE "User" AS u SET "coinBalance" = u."coinBalance" + v.amount
+      FROM (VALUES ${values}) AS v(id, amount)
+      WHERE u.id = v.id`;
+  }
+
+  return inserted;
+}
+
 /**
  * Award BI Coins to all participants of a completed quiz.
  *
@@ -76,8 +116,9 @@ async function awardQuizCoins(quizId, leaderboard, maxPossibleScore) {
   // Only users whose ledger row is actually inserted get their balance bumped,
   // so overlapping runs from concurrent workers can't double-pay.
   const balances = await prisma.$transaction(async (tx) => {
-    const inserted = await tx.coinTransaction.createManyAndReturn({
-      data: rewards.map((r) => ({
+    await creditCoinTransactions(
+      tx,
+      rewards.map((r) => ({
         userId: r.userId,
         amount: r.totalCoins,
         type: "QUIZ_REWARD",
@@ -88,21 +129,7 @@ async function awardQuizCoins(quizId, leaderboard, maxPossibleScore) {
             ? `Quiz reward: ${r.coins} + ${r.bonus} bonus (rank #${r.rank})`
             : `Quiz reward: ${r.coins} coins`,
       })),
-      skipDuplicates: true,
-      select: { userId: true, amount: true },
-    });
-
-    if (inserted.length > 0) {
-      const values = Prisma.join(
-        inserted.map(
-          (r) => Prisma.sql`(${r.userId}::text, ${r.amount}::int)`,
-        ),
-      );
-      await tx.$executeRaw`
-        UPDATE "User" AS u SET "coinBalance" = u."coinBalance" + v.amount
-        FROM (VALUES ${values}) AS v(id, amount)
-        WHERE u.id = v.id`;
-    }
+    );
 
     return tx.user.findMany({
       where: { id: { in: rewards.map((r) => r.userId) } },
@@ -115,4 +142,4 @@ async function awardQuizCoins(quizId, leaderboard, maxPossibleScore) {
   return { rewards, balances: balanceMap };
 }
 
-module.exports = { awardQuizCoins, calculateCoins };
+module.exports = { awardQuizCoins, calculateCoins, creditCoinTransactions };
