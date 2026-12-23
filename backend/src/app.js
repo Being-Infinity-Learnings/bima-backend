@@ -1187,6 +1187,8 @@ const analyticsRoutes = require("./modules/analytics/analytics.routes");
 
 const storeRoutes = require("./modules/store/store.routes");
 
+const streakRoutes = require("./modules/streak/streak.routes");
+
 const app = express();
 
 app.use(cors());
@@ -1220,5 +1222,7 @@ app.use("/runtime", runtimeRoutes);
 app.use("/analytics", analyticsRoutes);
 
 app.use("/store", storeRoutes);
+
+app.use("/streak", streakRoutes);
 
 module.exports = app;

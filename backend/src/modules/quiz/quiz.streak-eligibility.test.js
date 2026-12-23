@@ -14,15 +14,23 @@ const prisma = {
   quizSubmission: { findMany() {} },
 };
 const scheduledJobs = [];
+const scheduledStreakJobs = [];
+let streakScheduleError;
+const deletedRuntimes = [];
 const dependencies = {
   "../../config/prisma": prisma,
   "../upload/image.service": {},
   "../runtime/runtime.manager": { getRuntimeSnapshot: async () => null },
   "../runtime/runtime.queue": {
     scheduleQuizStart: async (...args) => scheduledJobs.push(args),
+    scheduleQuizStreaks: async (quizId) => {
+      if (streakScheduleError) throw streakScheduleError;
+      scheduledStreakJobs.push(quizId);
+    },
     cancelQuizStart: async () => {},
+    cancelPhaseAction: async () => {},
   },
-  "../runtime/runtime.store": {},
+  "../runtime/runtime.store": { deleteAll: async (quizId) => deletedRuntimes.push(quizId) },
   "../socket/socket.broadcast": {},
 };
 
@@ -332,4 +340,43 @@ test("runtime start uses the updated schedule across IST midnight", async (t) =>
     );
   });
   await engine.start();
+});
+
+test("quiz completion schedules streak processing only for enabled quizzes", async (t) => {
+  scheduledStreakJobs.length = 0;
+  deletedRuntimes.length = 0;
+  let enabled = true;
+  t.mock.method(prisma.quiz, "update", async ({ data, select }) => {
+    assert.equal(data.status, "COMPLETED");
+    assert.deepEqual(select, { streakEnabled: true });
+    return { streakEnabled: enabled };
+  });
+
+  for (enabled of [true, false]) {
+    const id = String(enabled);
+    const engine = new RuntimeEngine({ phase: "RESULTS", quiz: { id } });
+    t.mock.method(engine, "broadcastRuntimeState", async () => {
+      assert.equal(engine.runtime.phase, "COMPLETED");
+      assert.equal(scheduledStreakJobs.includes(id), enabled);
+      assert.equal(deletedRuntimes.includes(id), false);
+    });
+    await engine.complete();
+    assert.equal(engine._destroyed, true);
+  }
+  assert.deepEqual(scheduledStreakJobs, ["true"]);
+  assert.deepEqual(deletedRuntimes, ["true", "false"]);
+});
+
+test("a failed streak enqueue leaves completion retryable without deleting the runtime", async (t) => {
+  scheduledStreakJobs.length = 0;
+  deletedRuntimes.length = 0;
+  streakScheduleError = new Error("Queue unavailable");
+  t.after(() => { streakScheduleError = undefined; });
+  t.mock.method(prisma.quiz, "update", async () => ({ streakEnabled: true }));
+  const engine = new RuntimeEngine({ phase: "RESULTS", quiz: { id: "quiz-1" } });
+  t.mock.method(engine, "broadcastRuntimeState", () => assert.fail("Completion broadcast before enqueue"));
+
+  await assert.rejects(() => engine.complete(), streakScheduleError);
+  assert.equal(engine.runtime.phase, "RESULTS");
+  assert.deepEqual(deletedRuntimes, []);
 });

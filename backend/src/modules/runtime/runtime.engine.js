@@ -27,6 +27,7 @@ const {
   schedulePhaseAction,
   scheduleEarlyFinish,
   cancelPhaseAction,
+  scheduleQuizStreaks,
 } = require("./runtime.queue");
 
 const { awardQuizCoins } = require("../coin-reward/coin-reward.service");
@@ -931,8 +932,9 @@ class RuntimeEngine {
   // Mark the quiz completed in the DB, broadcast final state, cancel any
   // dangling phase job, and destroy all Redis keys for this runtime.
   async complete() {
+    let completedQuiz;
     try {
-      await prisma.quiz.update({
+      completedQuiz = await prisma.quiz.update({
         where: {
           id: this.quizId,
         },
@@ -942,6 +944,7 @@ class RuntimeEngine {
 
           completedAt: new Date(),
         },
+        select: { streakEnabled: true },
       });
     } catch (err) {
       // P2025 = record not found. Quiz was deleted while the runtime was
@@ -950,6 +953,12 @@ class RuntimeEngine {
       console.warn(
         `[Runtime] complete(): quiz ${this.quizId} not found in DB, skipping status update`,
       );
+    }
+
+    // Enqueue before deleting the runtime. If enqueueing fails, the completion
+    // job can retry. Streak/reward processing itself runs independently.
+    if (completedQuiz?.streakEnabled) {
+      await scheduleQuizStreaks(this.quizId);
     }
 
     this.changePhase(QuizPhase.COMPLETED);

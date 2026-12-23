@@ -1,11 +1,13 @@
-// Purpose: Single BullMQ queue + worker for BOTH runtime scheduling
-// needs:
+// Purpose: Single BullMQ queue + worker for quiz runtime scheduling and
+// post-quiz streak processing:
 //   - "start-quiz" jobs: initialize the runtime + start the engine when a
 //     scheduled quiz's (scheduledStartTime - lobby time) arrives.
 //   - phase-action jobs (enterQuestion / finishQuestion / enterLeaderboard /
 //     enterResults / complete / ...): advance an already-running quiz's
 //     phase, replacing the old setTimeout/timeoutHandle mechanism so phase
 //     transitions survive restarts and can be processed by any instance.
+//   - "process-quiz-streaks" jobs: credit participation and milestone rewards
+//     after the quiz finishes.
 //
 // These used to be two separate Queues (each with its own idle-polling
 // Worker). Merging them into one queue halves the constant idle-polling
@@ -70,6 +72,23 @@ async function cancelQuizStart(quizId) {
   if (job) {
     await job.remove();
   }
+}
+
+// Streak processing depends on persisted quiz submissions and can run after
+// the live runtime has been cleaned up. A stable job ID deduplicates enqueue
+// retries, and failed jobs are retained for inspection and retry.
+async function scheduleQuizStreaks(quizId) {
+  await runtimeQueue.add(
+    "process-quiz-streaks",
+    { quizId },
+    {
+      jobId: `quiz-streaks-${quizId}`,
+      removeOnComplete: true,
+      removeOnFail: false,
+      attempts: 5,
+      backoff: { type: "exponential", delay: 5000 },
+    },
+  );
 }
 
 // ---- phase-action jobs ----
@@ -184,6 +203,7 @@ module.exports = {
 
   scheduleQuizStart,
   cancelQuizStart,
+  scheduleQuizStreaks,
 
   schedulePhaseAction,
   scheduleEarlyFinish,

@@ -166,8 +166,7 @@ async function recordCredits(quizId, day, userIds, tx) {
 // The caller supplies qualified participants and the quiz's scheduled start
 // time. Replaying a completed quiz credits its original day, even after midnight.
 // Only newly inserted credits are returned, so callers can distinguish a new
-// streak day from a repeated quiz or another quiz on the same day. Quiz
-// completion integration will call this service as part of issue #94.
+// streak day from a repeated quiz or another quiz on the same day.
 async function recordQuizParticipation(
   { quizId, scheduledStartTime, userIds },
   db = prisma,
