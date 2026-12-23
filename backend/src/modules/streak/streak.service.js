@@ -1,3 +1,4 @@
+const { Prisma } = require("@prisma/client");
 const prisma = require("../../config/prisma");
 
 const STREAK_TIME_ZONE = "Asia/Kolkata";
@@ -22,13 +23,10 @@ function getStreakDay(timestamp) {
   return new Date(`${year}-${month}-${day}T00:00:00.000Z`);
 }
 
-// Dates from StreakDay.day are UTC-midnight Date values. Calculating both
-// streaks from these records also accounts for credits inserted out of order.
-function calculateStreak(days, asOf = new Date()) {
-  const today = getStreakDay(asOf);
-  const todayMs = today.getTime();
+// Calculate the consecutive run ending on the last stored calendar day.
+// This is also used to rebuild summaries when a late credit fills a gap.
+function summarizeDays(days) {
   const distinctDays = [...new Set(days.map((day) => day.getTime()))]
-    .filter((day) => day <= todayMs)
     .sort((a, b) => a - b);
 
   let lastDay = null;
@@ -42,24 +40,134 @@ function calculateStreak(days, asOf = new Date()) {
     lastDay = day;
   }
 
-  // Yesterday's streak remains active until the end of today.
-  const currentStreak =
-    lastDay !== null && todayMs - lastDay <= DAY_MS ? consecutiveDays : 0;
-
   return {
-    currentStreak,
+    currentStreak: consecutiveDays,
     longestStreak,
-    completedToday: lastDay === todayMs,
-    lastParticipationDate:
-      lastDay === null ? null : new Date(lastDay).toISOString().slice(0, 10),
+    lastParticipationDate: lastDay === null ? null : new Date(lastDay),
+  };
+}
+
+function formatStreak(summary, today) {
+  const lastDay = summary?.lastParticipationDate ?? null;
+  const elapsed =
+    lastDay === null ? Infinity : today.getTime() - lastDay.getTime();
+
+  // The stored run remains active through the day after participation.
+  // Applying expiry on read avoids having to reset every user at midnight.
+  return {
+    currentStreak: elapsed >= 0 && elapsed <= DAY_MS ? summary.currentStreak : 0,
+    longestStreak: summary?.longestStreak ?? 0,
+    completedToday: elapsed === 0,
+    lastParticipationDate: lastDay?.toISOString().slice(0, 10) ?? null,
     today: today.toISOString().slice(0, 10),
   };
+}
+
+// Dates from StreakDay.day are UTC-midnight Date values. Historical reads
+// include only days that had been credited as of the requested calendar date.
+function calculateStreak(days, asOf = new Date()) {
+  const today = getStreakDay(asOf);
+  return formatStreak(summarizeDays(days.filter((day) => day <= today)), today);
+}
+
+async function getDaysByUser(userIds, db, throughDay) {
+  const daysByUser = new Map(userIds.map((userId) => [userId, []]));
+  if (userIds.length === 0) return daysByUser;
+
+  const records = await db.streakDay.findMany({
+    where: {
+      userId: { in: userIds },
+      ...(throughDay && { day: { lte: throughDay } }),
+    },
+    select: { userId: true, day: true },
+  });
+
+  for (const { userId, day } of records) {
+    daysByUser.get(userId).push(day);
+  }
+
+  return daysByUser;
+}
+
+// Lock each user's summary before recording the credit. This serializes
+// concurrent updates for that user, including quizzes on different days.
+async function recordCredits(quizId, day, userIds, tx) {
+  await tx.userStreak.createMany({
+    data: userIds.map((userId) => ({ userId })),
+    skipDuplicates: true,
+  });
+
+  const summaries = await tx.$queryRaw`
+    SELECT "userId", "currentStreak", "longestStreak", "lastParticipationDate"
+    FROM "UserStreak"
+    WHERE "userId" IN (${Prisma.join(userIds)})
+    ORDER BY "userId"
+    FOR UPDATE`;
+
+  const inserted = await tx.streakDay.createManyAndReturn({
+    data: userIds.map((userId) => ({ userId, day, sourceQuizId: quizId })),
+    skipDuplicates: true,
+    select: { userId: true },
+  });
+  const creditedUserIds = inserted.map(({ userId }) => userId);
+  const credited = new Set(creditedUserIds);
+
+  // A late day may join previously separate runs and change the longest
+  // streak. Rebuild only these summaries or newly initialized summaries.
+  const rebuildIds = summaries
+    .filter(
+      ({ userId, lastParticipationDate }) =>
+        lastParticipationDate === null ||
+        (credited.has(userId) && day <= lastParticipationDate),
+    )
+    .map(({ userId }) => userId);
+  const histories = await getDaysByUser(rebuildIds, tx);
+
+  const updates = [];
+  for (const summary of summaries) {
+    const { userId, lastParticipationDate } = summary;
+
+    if (histories.has(userId)) {
+      updates.push({ userId, ...summarizeDays(histories.get(userId)) });
+    } else if (credited.has(userId)) {
+      const consecutive =
+        day - lastParticipationDate === DAY_MS ? summary.currentStreak + 1 : 1;
+      updates.push({
+        userId,
+        currentStreak: consecutive,
+        longestStreak: Math.max(summary.longestStreak, consecutive),
+        lastParticipationDate: day,
+      });
+    }
+  }
+
+  if (updates.length > 0) {
+    const values = Prisma.join(
+      updates.map((summary) => Prisma.sql`(
+        ${summary.userId}::text,
+        ${summary.currentStreak}::int,
+        ${summary.longestStreak}::int,
+        ${summary.lastParticipationDate?.toISOString().slice(0, 10) ?? null}::date
+      )`),
+    );
+
+    await tx.$executeRaw`
+      UPDATE "UserStreak" AS s
+      SET "currentStreak" = v.current_streak,
+          "longestStreak" = v.longest_streak,
+          "lastParticipationDate" = v.last_day
+      FROM (VALUES ${values}) AS v(user_id, current_streak, longest_streak, last_day)
+      WHERE s."userId" = v.user_id`;
+  }
+
+  return creditedUserIds;
 }
 
 // The caller supplies qualified participants and the quiz's scheduled start
 // time. Replaying a completed quiz credits its original day, even after midnight.
 // Only newly inserted credits are returned, so callers can distinguish a new
-// streak day from a repeated quiz or another quiz on the same day.
+// streak day from a repeated quiz or another quiz on the same day. Quiz
+// completion integration will call this service as part of issue #94.
 async function recordQuizParticipation(
   { quizId, scheduledStartTime, userIds },
   db = prisma,
@@ -79,43 +187,48 @@ async function recordQuizParticipation(
     return { day: dayString, creditedUserIds: [] };
   }
 
-  const inserted = await db.streakDay.createManyAndReturn({
-    data: uniqueUserIds.map((userId) => ({ userId, day, sourceQuizId: quizId })),
-    skipDuplicates: true,
-    select: { userId: true },
-  });
+  // If a caller supplies a transaction, keep the credit and summary in that
+  // transaction. Otherwise, create one so neither write can commit alone.
+  const record = (tx) => recordCredits(quizId, day, uniqueUserIds, tx);
+  const creditedUserIds =
+    typeof db.$transaction === "function"
+      ? await db.$transaction(record)
+      : await record(db);
 
-  return {
-    day: dayString,
-    creditedUserIds: inserted.map(({ userId }) => userId),
-  };
+  return { day: dayString, creditedUserIds };
 }
 
-// Read multiple users' streaks in one query so quiz processing can evaluate
-// participants in batches. Both read/write services accept a Prisma transaction.
+// Normal reads use one summary row per user. Only an explicitly historical
+// as-of date preceding a user's most recent credit needs daily history.
 async function getUserStreaks(userIds, asOf = new Date(), db = prisma) {
-  const daysByUser = new Map(
-    [...new Set(userIds)].map((userId) => [userId, []]),
-  );
-  if (daysByUser.size === 0) return new Map();
+  const uniqueUserIds = [...new Set(userIds)];
+  if (uniqueUserIds.length === 0) return new Map();
+  const today = getStreakDay(asOf);
 
-  const records = await db.streakDay.findMany({
-    where: {
-      userId: { in: [...daysByUser.keys()] },
-      day: { lte: getStreakDay(asOf) },
+  const summaries = await db.userStreak.findMany({
+    where: { userId: { in: uniqueUserIds } },
+    select: {
+      userId: true,
+      currentStreak: true,
+      longestStreak: true,
+      lastParticipationDate: true,
     },
-    select: { userId: true, day: true },
   });
-
-  for (const { userId, day } of records) {
-    daysByUser.get(userId).push(day);
-  }
+  const summaryByUser = new Map(
+    summaries.map((summary) => [summary.userId, summary]),
+  );
+  const historicalIds = summaries
+    .filter(({ lastParticipationDate }) => lastParticipationDate > today)
+    .map(({ userId }) => userId);
+  const histories = await getDaysByUser(historicalIds, db, today);
 
   return new Map(
-    [...daysByUser].map(([userId, days]) => [
-      userId,
-      calculateStreak(days, asOf),
-    ]),
+    uniqueUserIds.map((userId) => {
+      const summary = histories.has(userId)
+        ? summarizeDays(histories.get(userId))
+        : summaryByUser.get(userId);
+      return [userId, formatStreak(summary, today)];
+    }),
   );
 }
 

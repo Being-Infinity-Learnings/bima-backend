@@ -51,6 +51,7 @@ model User {
   createdQuestions Question[]       @relation("QuestionCreator")
   quizSubmissions  QuizSubmission[]
   streakDays       StreakDay[]
+  streakSummary    UserStreak?
 
   fcmTokens             FcmToken[]
   createdNotifications  Notification[] @relation("NotificationCreator")
@@ -292,6 +293,14 @@ model StreakDay {
 
   @@id([userId, day])
   @@index([sourceQuizId])
+}
+
+model UserStreak {
+  userId                String    @id
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currentStreak         Int       @default(0) // Consecutive days ending on lastParticipationDate
+  longestStreak         Int       @default(0)
+  lastParticipationDate DateTime? @db.Date
 }
 
 model StreakMilestone {

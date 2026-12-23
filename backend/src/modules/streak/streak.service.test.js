@@ -91,16 +91,38 @@ test("future participation dates do not count before their calendar day", () => 
   assert.equal(result.lastParticipationDate, "2026-12-20");
 });
 
-test("records distinct participants in one write and reports only newly inserted credits", async () => {
+function createStreakDb() {
   const storedDays = new Map();
-  const db = {
+  const summaries = new Map();
+  const historyReads = [];
+  const transactionCalls = [];
+  const tx = {
+    userStreak: {
+      async createMany({ data, skipDuplicates }) {
+        assert.equal(skipDuplicates, true);
+        for (const { userId } of data) {
+          if (!summaries.has(userId)) {
+            summaries.set(userId, {
+              userId,
+              currentStreak: 0,
+              longestStreak: 0,
+              lastParticipationDate: null,
+            });
+          }
+        }
+      },
+      async findMany({ where }) {
+        return where.userId.in.map((id) => summaries.get(id)).filter(Boolean);
+      },
+    },
     streakDay: {
       async createManyAndReturn({ data, skipDuplicates, select }) {
         assert.equal(skipDuplicates, true);
         assert.deepEqual(select, { userId: true });
+        const userIds = data.map(({ userId }) => userId);
         assert.deepEqual(
-          data.map(({ userId }) => userId),
-          ["first", "second"],
+          userIds,
+          [...new Set(userIds)].sort(),
         );
         const inserted = [];
         for (const row of data) {
@@ -112,8 +134,46 @@ test("records distinct participants in one write and reports only newly inserted
         }
         return inserted;
       },
+      async findMany({ where }) {
+        historyReads.push(where);
+        return [...storedDays.values()].filter(
+          ({ userId, day }) =>
+            where.userId.in.includes(userId) &&
+            (!where.day || day <= where.day.lte),
+        );
+      },
+    },
+    async $queryRaw(_sql, userIds) {
+      return userIds.values.map((id) => summaries.get(id));
+    },
+    async $executeRaw(_sql, updates) {
+      const values = updates.values;
+      for (let i = 0; i < values.length; i += 4) {
+        const [userId, currentStreak, longestStreak, lastDay] = values.slice(
+          i,
+          i + 4,
+        );
+        summaries.set(userId, {
+          userId,
+          currentStreak,
+          longestStreak,
+          lastParticipationDate: lastDay === null ? null : new Date(lastDay),
+        });
+      }
     },
   };
+  const db = {
+    ...tx,
+    async $transaction(work) {
+      transactionCalls.push(true);
+      return work(tx);
+    },
+  };
+  return { db, tx, storedDays, summaries, historyReads, transactionCalls };
+}
+
+test("records distinct participants and updates summaries in the same transaction", async () => {
+  const { db, storedDays, summaries, historyReads, transactionCalls } = createStreakDb();
   const input = {
     quizId: "quiz-1",
     scheduledStartTime: new Date("2026-12-20T14:00:00Z"),
@@ -134,6 +194,75 @@ test("records distinct participants in one write and reports only newly inserted
   );
   assert.equal(storedDays.size, 2);
   assert.equal([...storedDays.values()][0].sourceQuizId, "quiz-1");
+  assert.equal(transactionCalls.length, 3);
+  assert.equal(historyReads.length, 1);
+  assert.deepEqual(summaries.get("first"), {
+    userId: "first",
+    currentStreak: 1,
+    longestStreak: 1,
+    lastParticipationDate: new Date("2026-12-20"),
+  });
+  assert.equal(summaries.get("second").currentStreak, 1);
+});
+
+test("updates consecutive days and gaps incrementally, rebuilding for a late credit", async () => {
+  const { db, tx, summaries, historyReads, transactionCalls } = createStreakDb();
+  const credit = (day, dbClient = db) =>
+    recordQuizParticipation(
+      {
+        quizId: `quiz-${day}`,
+        scheduledStartTime: new Date(`${day}T14:00:00Z`),
+        userIds: ["first"],
+      },
+      dbClient,
+    );
+
+  await credit("2026-12-17");
+  await credit("2026-12-18", tx);
+  assert.equal(transactionCalls.length, 1);
+  assert.equal(summaries.get("first").currentStreak, 2);
+  await credit("2026-12-20");
+  assert.equal(summaries.get("first").currentStreak, 1);
+  assert.equal(summaries.get("first").longestStreak, 2);
+  assert.equal(historyReads.length, 1);
+
+  await credit("2026-12-19");
+  assert.deepEqual(summaries.get("first"), {
+    userId: "first",
+    currentStreak: 4,
+    longestStreak: 4,
+    lastParticipationDate: new Date("2026-12-20"),
+  });
+  assert.equal(historyReads.length, 2);
+  assert.deepEqual(historyReads[1], { userId: { in: ["first"] } });
+  assert.equal(
+    (await getUserStreak("first", new Date("2026-12-21"), db)).currentStreak,
+    4,
+  );
+  const expired = await getUserStreak("first", new Date("2026-12-22"), db);
+  assert.equal(expired.currentStreak, 0);
+  assert.equal(expired.longestStreak, 4);
+  assert.equal(historyReads.length, 2);
+});
+
+test("a late credit can extend an older longest streak without extending the current run", async () => {
+  const { db, summaries } = createStreakDb();
+  for (const day of ["2026-12-18", "2026-12-19", "2026-12-21", "2026-12-24", "2026-12-20"]) {
+    await recordQuizParticipation(
+      {
+        quizId: `quiz-${day}`,
+        scheduledStartTime: new Date(`${day}T14:00:00Z`),
+        userIds: ["first"],
+      },
+      db,
+    );
+  }
+  assert.deepEqual(summaries.get("first"), {
+    userId: "first",
+    currentStreak: 1,
+    longestStreak: 4,
+    lastParticipationDate: new Date("2026-12-24"),
+  });
 });
 
 test("skips database writes when a quiz has no qualifying participants", async () => {
@@ -160,22 +289,35 @@ test("rejects a missing quiz ID or malformed participant list", async () => {
   );
 });
 
-test("reads streaks for multiple users including users with no credits", async () => {
+test("reads streak summaries in a batch without scanning daily history", async () => {
   let readCount = 0;
   const asOf = new Date("2026-12-20T18:30:00Z");
   const db = {
-    streakDay: {
+    userStreak: {
       async findMany({ where, select }) {
         readCount++;
         assert.deepEqual(where, {
           userId: { in: ["first", "second", "new-user"] },
-          day: { lte: new Date("2026-12-21T00:00:00Z") },
         });
-        assert.deepEqual(select, { userId: true, day: true });
+        assert.deepEqual(select, {
+          userId: true,
+          currentStreak: true,
+          longestStreak: true,
+          lastParticipationDate: true,
+        });
         return [
-          { userId: "first", day: new Date("2026-12-20") },
-          { userId: "second", day: new Date("2026-12-19") },
-          { userId: "first", day: new Date("2026-12-21") },
+          {
+            userId: "first",
+            currentStreak: 2,
+            longestStreak: 2,
+            lastParticipationDate: new Date("2026-12-21"),
+          },
+          {
+            userId: "second",
+            currentStreak: 1,
+            longestStreak: 1,
+            lastParticipationDate: new Date("2026-12-19"),
+          },
         ];
       },
     },
@@ -194,9 +336,40 @@ test("reads streaks for multiple users including users with no credits", async (
   assert.equal(streaks.get("new-user").longestStreak, 0);
   assert.deepEqual(await getUserStreaks([], asOf, {}), new Map());
 
-  const singleUserDb = { streakDay: { findMany: async () => [] } };
+  const singleUserDb = { userStreak: { findMany: async () => [] } };
   assert.deepEqual(
     await getUserStreak("new-user", asOf, singleUserDb),
     streaks.get("new-user"),
   );
+});
+
+test("historical as-of reads fall back only for users with a later credit", async () => {
+  const { db, historyReads } = createStreakDb();
+  for (const day of ["2026-12-19", "2026-12-20", "2026-12-21"]) {
+    await recordQuizParticipation(
+      {
+        quizId: `quiz-${day}`,
+        scheduledStartTime: new Date(`${day}T14:00:00Z`),
+        userIds: day === "2026-12-19" ? ["first", "second"] : ["first"],
+      },
+      db,
+    );
+  }
+
+  const asOf = new Date("2026-12-20T14:00:00Z");
+  const initialReadCount = historyReads.length;
+  const results = await getUserStreaks(["first", "second"], asOf, db);
+  assert.deepEqual(results.get("first"), {
+    currentStreak: 2,
+    longestStreak: 2,
+    completedToday: true,
+    lastParticipationDate: "2026-12-20",
+    today: "2026-12-20",
+  });
+  assert.equal(results.get("second").currentStreak, 1);
+  assert.equal(historyReads.length, initialReadCount + 1);
+  assert.deepEqual(historyReads.at(-1), {
+    userId: { in: ["first"] },
+    day: { lte: new Date("2026-12-20") },
+  });
 });

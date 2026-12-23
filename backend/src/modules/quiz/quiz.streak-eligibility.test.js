@@ -33,6 +33,7 @@ const controller = require("./quiz.controller");
 const quizService = require("./quiz.service");
 const RuntimeEngine = require("../runtime/runtime.engine");
 const { RuntimeConfig } = require("../runtime/runtime.constants");
+const { getStreakDay } = require("../streak/streak.service");
 for (const path of Object.keys(dependencies)) {
   delete require.cache[require.resolve(path)];
 }
@@ -283,12 +284,13 @@ test("completed quiz history exposes streak eligibility alongside existing resul
 });
 
 test("runtime start refreshes streak eligibility from the row marked LIVE", async (t) => {
+  const scheduledStartTime = new Date();
   let enabled = true;
   t.mock.method(prisma.quiz, "update", async ({ where, data, select }) => {
     assert.deepEqual(where, { id: "quiz-1" });
     assert.equal(data.status, "LIVE");
-    assert.deepEqual(select, { streakEnabled: true });
-    return { streakEnabled: enabled };
+    assert.deepEqual(select, { streakEnabled: true, scheduledStartTime: true });
+    return { streakEnabled: enabled, scheduledStartTime };
   });
 
   for (enabled of [true, false]) {
@@ -305,4 +307,29 @@ test("runtime start refreshes streak eligibility from the row marked LIVE", asyn
     });
     await engine.start();
   }
+});
+
+test("runtime start uses the updated schedule across IST midnight", async (t) => {
+  const oldSchedule = new Date("2026-12-23T18:29:00Z");
+  const newSchedule = new Date("2026-12-23T18:31:00Z");
+  t.mock.method(Date, "now", () => Date.parse("2026-12-23T18:30:30Z"));
+  t.mock.method(prisma.quiz, "update", async () => ({
+    streakEnabled: true,
+    scheduledStartTime: newSchedule,
+  }));
+
+  const engine = new RuntimeEngine({
+    phase: "WAITING",
+    quiz: { id: "quiz-1", streakEnabled: false, scheduledStartTime: oldSchedule },
+  });
+  t.mock.method(engine, "enterLobby", async (duration) => {
+    assert.equal(duration, 30000);
+    assert.equal(engine.runtime.quiz.streakEnabled, true);
+    assert.equal(engine.runtime.quiz.scheduledStartTime, newSchedule);
+    assert.equal(
+      getStreakDay(engine.runtime.quiz.scheduledStartTime).toISOString(),
+      "2026-12-24T00:00:00.000Z",
+    );
+  });
+  await engine.start();
 });
