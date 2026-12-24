@@ -417,7 +417,7 @@ export default function UsersPage() {
     }
   }
 
-  const GRID = "32px 1.8fr 1.5fr 1.5fr 1.1fr 1.2fr 1.7fr 1.4fr";
+  const GRID = "32px 2.8fr 1.8fr 1.1fr 1.5fr 1.8fr 0.9fr";
 
   return (
     <div style={{ padding: "32px 40px", maxWidth: 1200 }}>
@@ -610,10 +610,9 @@ export default function UsersPage() {
           </div>
           {[
             "Student",
-            "Email",
             "College",
             "Role",
-            "Status",
+            "Last Participated",
             "Groups",
             "Actions",
           ].map((h) => (
@@ -703,33 +702,57 @@ export default function UsersPage() {
                   <div style={{ minWidth: 0 }}>
                     <div
                       style={{
-                        fontSize: 13,
-                        fontWeight: 700,
-                        color: T.textPrimary,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        title={status}
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: "50%",
+                          flexShrink: 0,
+                          background:
+                            status === "APPROVED"
+                              ? "#22c55e"
+                              : status === "BLOCKED"
+                                ? "#ef4444"
+                                : "#f59e0b",
+                          boxShadow:
+                            status === "APPROVED"
+                              ? "0 0 8px #22c55e"
+                              : status === "BLOCKED"
+                                ? "0 0 8px #ef4444"
+                                : "0 0 8px #f59e0b",
+                        }}
+                      />
+                      <span
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 700,
+                          color: T.textPrimary,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {user.fullName || "-"}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10,
+                        color: T.textMuted,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {user.fullName || "-"}
-                    </div>
-                    <div style={{ fontSize: 10, color: T.textMuted }}>
-                      ID: {user.id?.slice(0, 8)}...
+                      {user.email || "-"}
                     </div>
                   </div>
-                </div>
-
-                {/* Email */}
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: T.textSecondary,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {user.email}
                 </div>
 
                 {/* College */}
@@ -782,9 +805,20 @@ export default function UsersPage() {
                   )}
                 </div>
 
-                {/* Status */}
-                <div>
-                  <Badge label={status} />
+                {/* Last Participated */}
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: user.lastParticipatedAt ? T.textSecondary : T.textMuted,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {user.lastParticipatedAt
+                    ? new Date(user.lastParticipatedAt).toLocaleString(undefined, {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })
+                    : "—"}
                 </div>
 
                 {/* Groups */}
