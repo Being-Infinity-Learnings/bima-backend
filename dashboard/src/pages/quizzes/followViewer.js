@@ -1,0 +1,65 @@
+import { clockSample } from "./viewerTiming.js";
+
+// Fetch the latest state on every read. A suspended tab or a lost response
+// can skip a poll without losing the next round's transition.
+export function followViewer({ read, onUpdate, onError }) {
+  let timer;
+  let current;
+  let stopped = false;
+
+  function refresh() {
+    if (stopped) return;
+    clearTimeout(timer);
+    current?.abort();
+    const request = new AbortController();
+    current = request;
+    const started = Date.now();
+    // Do not depend on fetch rejecting on abort. Token acquisition or a
+    // suspended network request can otherwise block all subsequent reads.
+    timer = setTimeout(() => {
+      onError(false);
+      refresh();
+    }, 3000);
+
+    read(request.signal).then(data => {
+      if (stopped || request.signal.aborted) return;
+      const received = Date.now();
+      clearTimeout(timer);
+      onUpdate(data, received);
+      const interval = data.phase === "COMPLETED" ? 10000
+        : data.phase === "WAITING" ? 1000 : 500;
+      const serverNow = received + clockSample(data, received).offset;
+      const untilEnd = Date.parse(data.endsAt) - serverNow;
+      const delay = Math.max(75, interval - (received - started));
+      // Poll close to a transition until the worker commits the next phase.
+      const boundary = untilEnd > 0 ? untilEnd + 20 : untilEnd > -1500 ? 100 : interval;
+      timer = setTimeout(refresh, Math.min(delay, boundary));
+    }).catch(error => {
+      if (stopped || request.signal.aborted) return;
+      clearTimeout(timer);
+      const denied = [401, 403, 404].includes(error.status);
+      onError(denied);
+      if (denied) stop();
+      else timer = setTimeout(refresh, 500);
+    });
+  }
+
+  function resume() {
+    if (!document.hidden) refresh();
+  }
+
+  function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    current?.abort();
+    document.removeEventListener("visibilitychange", resume);
+    window.removeEventListener("online", resume);
+    window.removeEventListener("pageshow", resume);
+  }
+
+  document.addEventListener("visibilitychange", resume);
+  window.addEventListener("online", resume);
+  window.addEventListener("pageshow", resume);
+  refresh();
+  return stop;
+}

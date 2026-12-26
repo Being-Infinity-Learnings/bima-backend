@@ -60,7 +60,7 @@ async function start(req, res) {
   try {
     const { quizId } = req.params;
 
-    await manager.withEngine(quizId, (engine) => engine.start());
+    await manager.start(quizId);
 
     return res.json({
       success: true,

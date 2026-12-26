@@ -65,6 +65,13 @@ async function withEngine(quizId, fn) {
   return result;
 }
 
+// A lobby with no time left queues the first question immediately.
+// Serialize startup with the phase worker so a late lobby save cannot
+// overwrite question one or make its finish job look stale.
+async function start(quizId) {
+  return store.withLock(quizId, () => withEngine(quizId, engine => engine.start()));
+}
+
 // Broadcast `snapshot` to the quiz room ONLY if the runtime hasn't been
 // saved again since `expectedVersion` was read. This is what lets
 // joinQuiz and the disconnect handler broadcast to the whole room WITHOUT
@@ -120,6 +127,7 @@ module.exports = {
   create,
   loadEngine,
   withEngine,
+  start,
   broadcastIfCurrent,
   destroy,
   getRuntimeSnapshot,
