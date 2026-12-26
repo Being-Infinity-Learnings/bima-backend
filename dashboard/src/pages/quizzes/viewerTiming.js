@@ -19,7 +19,6 @@ export function nextSlide(previous, data, now) {
     ...data,
     clock,
     deadline: data.endsAt ? Date.parse(data.endsAt) - clock.offset : null,
-    expiresLocally: data.expiresAt ? data.expiresAt - clock.offset : null,
   };
 }
 

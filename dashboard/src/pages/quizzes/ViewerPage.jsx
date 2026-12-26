@@ -28,19 +28,18 @@ function Screen({ id, token }) {
   }, []);
 
   const deadline = slide?.deadline;
-  const expiry = slide?.expiresLocally;
   useEffect(() => {
-    if (!deadline && !expiry) return;
+    if (!deadline) return;
     let timer;
     function tick() {
       const time = Date.now();
       setNow(time);
-      const delay = deadline ? nextTick(deadline - time) : expiry - time;
+      const delay = nextTick(deadline - time);
       if (delay > 0) timer = setTimeout(tick, delay);
     }
     tick();
     return () => clearTimeout(timer);
-  }, [deadline, expiry]);
+  }, [deadline]);
 
   useEffect(() => followViewer({
     read: signal => readViewer(id, token, signal),
@@ -64,9 +63,6 @@ function Screen({ id, token }) {
     window.scrollTo(0, 0);
   }, [scene]);
 
-  if (expiry && now >= expiry) {
-    return <main className="quiz-screen"><h1>Final standings have expired.</h1></main>;
-  }
   if (!slide) return <main className="quiz-screen"><h1>{notice || "Connecting to the quiz…"}</h1></main>;
   const { phase, title, question, leaderboard, endsAt } = slide;
   const mode = screenMode(slide);

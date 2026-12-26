@@ -1,4 +1,6 @@
 const prisma = require("../../config/prisma");
+const { viewerPlayer } = require("../runtime/viewer.snapshot");
+const { reconstructStandings } = require("./viewer.service");
 const validationService = require("./quiz-validation.service");
 const imageService = require("../upload/image.service");
 const runtimeManager = require("../runtime/runtime.manager");
@@ -282,6 +284,7 @@ async function unpublishQuiz(id) {
 
     data: {
       status: "DRAFT",
+      viewer: { upsert: { create: {}, update: { token: null } } },
     },
   });
 
@@ -565,6 +568,8 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
       select: {
         id: true,
         title: true,
+        defaultTimer: true,
+        viewer: { select: { standings: true } },
         completedAt: true,
         scheduledStartTime: true,
         _count: { select: { quizQuestions: true } },
@@ -592,32 +597,19 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
 
   const results = await Promise.all(
     quizzes.map(async (quiz) => {
-      const submissions = await prisma.quizSubmission.findMany({
-        where: { quizId: quiz.id },
-        select: { userId: true, score: true },
-      });
-
-      const totalsByUser = new Map();
-      for (const sub of submissions) {
-        totalsByUser.set(
-          sub.userId,
-          (totalsByUser.get(sub.userId) ?? 0) + sub.score,
-        );
-      }
-
-      const ranked = Array.from(totalsByUser.entries())
-        .map(([userId, score]) => ({ userId, score }))
-        .sort((a, b) => b.score - a.score);
-
-      const myIndex = ranked.findIndex((r) => r.userId === user.id);
+      // Keep history summaries consistent with the podium, including tied
+      // scores and participants who never submitted an answer.
+      const board = quiz.viewer?.standings ?? await reconstructStandings(quiz);
+      const { avatar } = viewerPlayer(quiz.id, { userId: user.id });
+      const mine = board.leaderboard.find(row => row.avatar === avatar);
 
       return {
         quizId: quiz.id,
         title: quiz.title,
         completedAt: quiz.completedAt ?? quiz.scheduledStartTime,
-        rank: myIndex === -1 ? null : myIndex + 1,
-        totalParticipants: ranked.length,
-        score: myIndex === -1 ? 0 : ranked[myIndex].score,
+        rank: mine?.rank ?? null,
+        totalParticipants: board.totalParticipants,
+        score: mine?.totalScore ?? 0,
         totalQuestions: quiz._count.quizQuestions,
         coinsEarned: coinsByQuiz.get(quiz.id) ?? 0,
       };

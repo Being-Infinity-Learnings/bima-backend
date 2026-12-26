@@ -18,8 +18,18 @@ test("scheduled rounds reach the viewer through Redis and BullMQ", {
   }));
   const saved = [];
   const awards = [];
+  const quizViewer = require("./viewerDatabase")();
   stub("config/prisma", {
-    quiz: { update: async () => {}, findFirst: async () => quiz },
+    quizViewer,
+    quiz: {
+      update: async ({ where, data }) => {
+        if (data.viewer) await quizViewer.upsert({ where: { quizId: where.id }, ...data.viewer.upsert });
+      },
+      findFirst: async () => {
+        const viewer = quizViewer.rows.get(id);
+        return { ...quiz, viewer, status: viewer?.standings ? "COMPLETED" : "LIVE" };
+      },
+    },
     quizSubmission: { createMany: async ({ data }) => saved.push(...data) },
   });
   stub("middleware/auth.middleware", (req, res, next) => {
@@ -126,7 +136,7 @@ test("scheduled rounds reach the viewer through Redis and BullMQ", {
   assert.deepEqual(errors, [false]);
   assert.deepEqual(seen, ["LOBBY", "QUESTION-1", "LEADERBOARD-1", "QUESTION-2", "LEADERBOARD-2", "QUESTION-3", "RESULTS-3"]);
   assert.equal(await redis.exists(store.keys(id).state), 0);
-  assert.equal(JSON.parse(await redis.get(store.keys(instant).screen)).phase, "COMPLETED");
+  assert.equal(quizViewer.rows.get(instant).standings.phase, "COMPLETED");
   assert.equal(await manager.exists(instant), false);
   assert.equal(await redis.exists(store.keys(instant).link), 0);
   const rewards = awards.filter(entry => entry.quizId === instant);

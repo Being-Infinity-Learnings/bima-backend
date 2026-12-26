@@ -286,6 +286,58 @@ router.get("/my/history", auth, controller.getMyHistory);
 
 /**
  * @swagger
+ * /quiz/my/{quizId}/leaderboard:
+ *   get:
+ *     summary: Get the podium and full standings for a quiz in my history
+ *     tags: [Quiz]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: quizId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200:
+ *         description: Both lists are ordered by rank. The podium contains up to three entries. Use avatar as a stable per-quiz key and fullName for initials.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     quizId: { type: string, format: uuid }
+ *                     title: { type: string }
+ *                     completedAt: { type: string, format: date-time, nullable: true }
+ *                     totalParticipants: { type: integer }
+ *                     podium:
+ *                       type: array
+ *                       maxItems: 3
+ *                       items: { $ref: '#/components/schemas/QuizStanding' }
+ *                     leaderboard:
+ *                       type: array
+ *                       items: { $ref: '#/components/schemas/QuizStanding' }
+ *       401:
+ *         description: Sign-in required
+ *       404:
+ *         description: Quiz is incomplete or absent from the signed-in player's history
+ * components:
+ *   schemas:
+ *     QuizStanding:
+ *       type: object
+ *       properties:
+ *         rank: { type: integer }
+ *         previousRank: { type: integer, nullable: true }
+ *         fullName: { type: string }
+ *         avatar: { type: string }
+ *         totalScore: { type: integer }
+ */
+router.get("/my/:quizId/leaderboard", auth, require("./viewer.service").myLeaderboard);
+
+/**
+ * @swagger
  * /quiz/my/{quizId}:
  *   get:
  *     summary: Retrieve a quiz available to the current user by ID

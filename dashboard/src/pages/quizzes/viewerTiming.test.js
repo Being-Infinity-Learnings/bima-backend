@@ -90,8 +90,8 @@ test("a slow first response accounts for transit and improves on the next clock 
   assert.equal(nextTick(0), null);
 });
 
-test("completed boards use the server expiry despite client clock skew", () => {
+test("completed boards stay open even with an old cached expiry", () => {
   const completed = nextSlide(null, { phase: "COMPLETED", expiresAt: 3610000, serverTime: 10000 }, 95000);
-  assert.equal(completed.expiresLocally, 3695000);
+  assert.equal(completed.expiresLocally, undefined);
   assert.equal(completed.deadline, null);
 });

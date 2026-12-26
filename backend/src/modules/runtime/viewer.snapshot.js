@@ -43,6 +43,13 @@ function viewerScores(state) {
     ? state.lastQuestionResults : null;
 }
 
+function hasViewerRoster(rows, scores) {
+  if (!Array.isArray(rows)) return false;
+  if (!scores) return rows.every(row => Number.isFinite(row?.totalScore) && Number.isInteger(row.rank));
+  const expected = new Set(Object.keys(scores));
+  return rows.length === expected.size && rows.every(row => expected.delete(row?.userId));
+}
+
 // Project only the current round from the player runtime. The raw
 // runtime includes future questions, answer keys and private user results.
 function viewerSnapshot(state) {
@@ -96,4 +103,4 @@ function viewerSnapshot(state) {
   return snapshot;
 }
 
-module.exports = { voteSummary, isScoredRound, viewerScores, viewerSnapshot, viewerPlayer };
+module.exports = { hasViewerRoster, voteSummary, isScoredRound, viewerScores, viewerSnapshot, viewerPlayer };
