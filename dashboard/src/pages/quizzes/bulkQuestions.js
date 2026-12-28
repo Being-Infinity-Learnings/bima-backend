@@ -183,3 +183,66 @@ export function importPayload(rows) {
     options: options.map((option, index) => ({ ...option, orderIndex: index + 1 })),
   }));
 }
+
+function normalizeText(value) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+export function getDuplicateKey(q) {
+  if (q.imageBase64) return null;
+
+  const type = q.questionType || "SINGLE_CORRECT";
+  const text = normalizeText(q.questionText);
+  const options = Array.isArray(q.options)
+    ? q.options
+        .map((o) => normalizeText(o.optionText))
+        .filter(Boolean)
+        .sort()
+    : [];
+  const mediaUrl = typeof q.mediaUrl === "string" ? q.mediaUrl.trim() : "";
+
+  return JSON.stringify({ type, text, options, mediaUrl });
+}
+
+export function markDuplicates(rows, existingQuestions = []) {
+  const existingKeys = new Set();
+  for (const q of existingQuestions) {
+    const key = getDuplicateKey(q);
+    if (key) existingKeys.add(key);
+  }
+
+  // Only valid rows go into seenInFile, so an invalid row won't block a valid copy below it.
+  const seenInFile = new Map();
+
+  return rows.map((row) => {
+    if (!row.isValid) return row;
+
+    const key = getDuplicateKey(row);
+    if (!key) return row;
+
+    if (existingKeys.has(key)) {
+      return {
+        ...row,
+        isValid: false,
+        errors: [...row.errors, "Already exists in the Question Bank"],
+      };
+    }
+
+    if (seenInFile.has(key)) {
+      return {
+        ...row,
+        isValid: false,
+        errors: [
+          ...row.errors,
+          `Duplicate of row ${seenInFile.get(key)} in this file`,
+        ],
+      };
+    }
+
+    seenInFile.set(key, row.rowNumber);
+    return row;
+  });
+}

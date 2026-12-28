@@ -25,7 +25,7 @@ async function createQuestion(req, res) {
   } catch (error) {
     console.error(error);
 
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message,
     });
@@ -91,20 +91,35 @@ async function createQuestionsBulk(req, res) {
     const tagError = await validateTagIds(questions);
     if (tagError) return res.status(400).json({ success: false, message: tagError });
 
-    const created = await questionService.createQuestionsBulk(
+    const { created, skippedCount } = await questionService.createQuestionsBulk(
       questions,
       req.dbUser.id,
     );
 
+    if (created.length === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "All questions in this upload already exist or are duplicates.",
+        skippedCount,
+      });
+    }
+
+    const skippedText =
+      skippedCount > 0
+        ? ` (skipped ${skippedCount} duplicate${skippedCount === 1 ? "" : "s"})`
+        : "";
+
     return res.status(201).json({
       success: true,
-      message: `Successfully created ${created.length} question${created.length > 1 ? "s" : ""}`,
+      message: `Successfully created ${created.length} question${created.length === 1 ? "" : "s"}${skippedText}`,
       data: created,
+      skippedCount,
     });
-  } catch (error) {
+  }
+  catch (error) {
     console.error(error);
 
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message,
     });
@@ -193,7 +208,7 @@ async function updateQuestion(req, res) {
   } catch (error) {
     console.error(error);
 
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message,
     });
