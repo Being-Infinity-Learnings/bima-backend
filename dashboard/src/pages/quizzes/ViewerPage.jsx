@@ -283,7 +283,6 @@ function Podium({ rows }) {
 
 function Standings({ rows, final, showCoins }) {
   const [page, setPage] = useState(0);
-  const [paused, setPaused] = useState(false);
   const [query, setQuery] = useState("");
   const search = useRef(null);
   const term = query.trim().toLowerCase();
@@ -296,19 +295,14 @@ function Standings({ rows, final, showCoins }) {
     ? rows.filter(row => (row.fullName || "Player").toLowerCase().includes(term))
     : rows;
 
-  const size = final ? 50 : LIVE_ROWS;
-  const pages = Math.max(1, Math.ceil(matches.length / size));
+  const pageSize = 50;
+  const pages = final ? Math.max(1, Math.ceil(matches.length / pageSize)) : 1;
   const current = Math.min(page, pages - 1);
-  const visibleRows = matches.slice(current * size, (current + 1) * size);
-
-  useEffect(() => {
-    if (final || paused || pages === 1) return;
-    const timer = setInterval(() => setPage(p => (p + 1) % pages), 5000);
-    return () => clearInterval(timer);
-  }, [final, paused, pages]);
+  const visibleRows = final
+    ? matches.slice(current * pageSize, (current + 1) * pageSize)
+    : rows;
 
   function move(delta) {
-    setPaused(true);
     setPage((current + delta + pages) % pages);
   }
 
@@ -355,10 +349,10 @@ function Standings({ rows, final, showCoins }) {
           <button onClick={() => move(-1)} aria-label="Previous page">‹</button>
           <span>{current + 1} / {pages}</span>
           <button onClick={() => move(1)} aria-label="Next page">›</button>
-          {!final && <button onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</button>}
         </nav>
       )}
       <ol className="screen-ranks" aria-label={final ? "Final standings" : "Live standings"}
+        tabIndex={!final && rows.length > LIVE_ROWS ? 0 : undefined}
         style={final ? undefined : { "--live-rows": LIVE_ROWS }}>
         {visibleRows.map(row => {
           const { change, offset } = rankMovement(row);
