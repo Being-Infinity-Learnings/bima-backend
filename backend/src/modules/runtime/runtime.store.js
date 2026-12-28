@@ -23,7 +23,7 @@
 //                                  (current question only; cleared each
 //                                  time a new question starts)
 //   quiz:{id}:screen             - final standings, cached until 15 minutes after completion
-//   quiz:{id}:viewer-link        - legacy link pending migration
+//   quiz:{id}:viewer-link        - temporary legacy link, discarded on cleanup
 //   quiz:{id}:submissions:open   - id of the question currently accepting
 //                                  answers. Set when a question opens,
 //                                  deleted the instant finishQuestion()
@@ -176,6 +176,7 @@ function keys(quizId) {
   return {
     state: `quiz:${quizId}:state`,
     screen: `quiz:${quizId}:screen`,
+    viewerAccess: `quiz:${quizId}:viewer-access`,
     link: `quiz:${quizId}:viewer-link`,
     leaderboard: `quiz:${quizId}:leaderboard`,
     leaderboardMeta: `quiz:${quizId}:leaderboard:meta`,
@@ -193,10 +194,6 @@ function compositeScore(score, aggregateTimeMs) {
 }
 
 // ---- Core state (phase/timing/current question/results) ----
-
-async function legacyViewerToken(quizId) {
-  return redis.get(keys(quizId).link);
-}
 
 const STANDINGS_CACHE_MS = 15 * 60 * 1000;
 
@@ -247,6 +244,7 @@ async function deleteAll(quizId, completed = null) {
     transaction.del(k.screen);
   }
   await transaction.del(
+    k.viewerAccess,
     k.link,
     k.state,
     k.leaderboard,
@@ -532,7 +530,6 @@ async function withLock(
 module.exports = {
   STANDINGS_CACHE_MS,
   cacheStandings,
-  legacyViewerToken,
   keys,
   saveState,
   loadState,

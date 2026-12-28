@@ -1,7 +1,8 @@
 const prisma = require("../../config/prisma");
 const redis = require("../../config/redis");
 const { keys, STANDINGS_CACHE_MS, cacheStandings } = require("../runtime/runtime.store");
-const { viewerPlayer } = require("../runtime/viewer.snapshot");
+const { randomUUID } = require("node:crypto");
+const { viewerPlayer, historyResults } = require("../runtime/viewer.snapshot");
 
 const visible = { in: ["SCHEDULED", "LIVE", "COMPLETED"] };
 
@@ -24,29 +25,60 @@ function parseStandings(raw) {
   return slide;
 }
 
-// Copy still-valid pre-migration links without overwriting a rotation or revocation.
-async function importLegacy(quiz) {
-  const k = keys(quiz.id);
-  const [token, raw] = await redis.mget(k.link, k.screen);
-  const standings = quiz.status === "COMPLETED" && parseStandings(raw);
-  if (!token && !standings) return null;
-  await prisma.quizViewer.createMany({
-    data: [{ quizId: quiz.id, token, ...(standings && { standings }) }],
-    skipDuplicates: true,
-  });
-  return prisma.quizViewer.findUnique({ where: { quizId: quiz.id } });
+// Import temporary slides only. A temporary Redis link must never become
+// permanent without an admin explicitly creating a new link.
+async function migrateLegacyViewers() {
+  let cursor = "0";
+  do {
+    const [next, batch] = await redis.scan(cursor, "MATCH", "quiz:*:screen", "COUNT", 200);
+    cursor = next;
+    for (const key of batch) {
+      const quiz = await loadQuiz(key.split(":")[1]);
+      if (quiz?.status === "COMPLETED" && !quiz.viewer) await persistSlide(quiz);
+    }
+  } while (cursor !== "0");
 }
 
-async function migrateLegacyViewers() {
-  // SCAN is incremental. Avoid reading the entire quiz history at startup.
-  for (const pattern of ["quiz:*:viewer-link", "quiz:*:screen"]) {
-    let cursor = "0";
-    do {
-      const [next, batch] = await redis.scan(cursor, "MATCH", pattern, "COUNT", 200);
-      cursor = next;
-      for (const key of batch) await loadQuiz(key.split(":")[1]);
-    } while (cursor !== "0");
+// An unavailable optional cache must not hold up DB-backed history reads.
+async function optionalCache(operation) {
+  if (redis.status !== "ready") return null;
+  let timer;
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+// Reserve the key before reading PostgreSQL. A concurrent revoke, rotation,
+// unpublish or completion deletes it, invalidating even an in-flight fill.
+async function screenQuiz(id) {
+  const key = keys(id).viewerAccess;
+  const cached = await optionalCache(async () => {
+    const raw = await redis.get(key);
+    return raw?.startsWith("{") ? JSON.parse(raw) : raw;
+  });
+  if (cached?.id === id) {
+    if (cached.completedAt) cached.completedAt = new Date(cached.completedAt);
+    return cached;
+  }
+  const nonce = randomUUID();
+  const reserved = !cached && await optionalCache(() => redis.set(key, nonce, "EX", 3, "NX"));
+  const quiz = await loadQuiz(id);
+  if (reserved) {
+    await optionalCache(() => redis.eval(`
+      if redis.call("GET", KEYS[1]) == ARGV[1] then
+        if ARGV[2] == "" then return redis.call("DEL", KEYS[1]) end
+        return redis.call("SET", KEYS[1], ARGV[2], "EX", 30)
+      end
+    `, 1, key, nonce, quiz ? JSON.stringify(quiz) : ""));
+  }
+  return quiz;
 }
 
 async function loadQuiz(id, participantId) {
@@ -61,22 +93,25 @@ async function loadQuiz(id, participantId) {
       defaultTimer: true, coinRewardsEnabled: true, viewer: { select: { token: true } },
     },
   });
-  if (quiz && !quiz.viewer) quiz.viewer = await importLegacy(quiz);
   return quiz;
+}
+
+async function invalidateViewer(id) {
+  await redis.del(keys(id).viewerAccess, keys(id).link);
 }
 
 async function setLink(id, token) {
   const quiz = await loadQuiz(id);
   if (!quiz) return false;
   await prisma.quizViewer.upsert({
-    where: { quizId: id }, create: { quizId: id, token }, update: { token },
+    where: { quizId: id }, create: { quizId: id, token }, update: { token }, select: { quizId: true },
   });
+  await invalidateViewer(id);
   return true;
 }
 
 async function readCachedStandings(id) {
-  if (redis.status !== "ready") return null;
-  return parseStandings(await redis.get(keys(id).screen).catch(() => null));
+  return parseStandings(await optionalCache(() => redis.get(keys(id).screen)));
 }
 
 // Old archives predate the coin column. Match actual quiz payments using
@@ -108,24 +143,46 @@ async function completedSlide(quiz) {
   const cached = inWindow ? await readCachedStandings(id) : null;
   if (cached && !needsRewards(quiz, cached)) return cached;
 
+  const standings = await persistSlide(quiz, inWindow ? cached : undefined);
+  if (inWindow) {
+    await optionalCache(() => cacheStandings(redis, id, standings, completedAt));
+  }
+  return standings;
+}
+
+const pending = new Map();
+function persistSlide(quiz, retained) {
+  if (!pending.has(quiz.id)) {
+    pending.set(quiz.id, loadOrRebuild(quiz, retained).finally(() => pending.delete(quiz.id)));
+  }
+  return pending.get(quiz.id);
+}
+
+async function loadOrRebuild(quiz, retained, retry = true) {
+  const { id } = quiz;
   const saved = await prisma.quizViewer.findUnique({
     where: { quizId: id }, select: { standings: true },
   });
   let standings = saved?.standings;
   if (!standings) {
-    // Older quizzes may only have a legacy slide or bonus-inclusive submissions.
-    const retained = inWindow ? cached : await readCachedStandings(id);
+    if (retained === undefined) retained = await readCachedStandings(id);
     standings = retained ?? await reconstructStandings(quiz);
   }
   if (needsRewards(quiz, standings)) standings = await addQuizRewards(id, standings);
   if (standings !== saved?.standings) {
-    await prisma.quizViewer.upsert({
-      where: { quizId: id }, create: { quizId: id, standings }, update: { standings },
-    });
-  }
-  if (inWindow && redis.status === "ready") {
-    // Restore evicted entries for the remaining time only.
-    await cacheStandings(redis, id, standings, completedAt).catch(() => {});
+    const results = historyResults(standings);
+    const write = {
+      where: { quizId: id }, create: { quizId: id, standings, results },
+      update: { standings, ...(!saved?.standings && { results }) },
+      select: { quizId: true },
+    };
+    try {
+      await prisma.quizViewer.upsert(write);
+    } catch (error) {
+      // Another worker may have created the viewer during this nested upsert.
+      if (!retry || error.code !== "P2002") throw error;
+      return loadOrRebuild(quiz, standings, false);
+    }
   }
   return standings;
 }
@@ -178,4 +235,4 @@ async function myLeaderboard(req, res) {
   } });
 }
 
-module.exports = { parseStandings, reconstructStandings, loadQuiz, completedSlide, setLink, myLeaderboard, migrateLegacyViewers };
+module.exports = { invalidateViewer, parseStandings, persistSlide, screenQuiz, loadQuiz, completedSlide, setLink, myLeaderboard, migrateLegacyViewers };

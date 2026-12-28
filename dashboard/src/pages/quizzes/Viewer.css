@@ -485,3 +485,15 @@
 @media (prefers-reduced-motion:reduce) {
   .lobby-ring circle { transition:none }
 }
+
+.quiz-screen .rank-pages {
+  display:flex; align-items:center; justify-content:center; gap:.6em;
+  margin:.4em 0; font-size:.9em; font-variant-numeric:tabular-nums;
+}
+.quiz-screen .rank-pages button {
+  min-width:2.5em; border-radius:.5em; background:#23344d; font:inherit;
+}
+.quiz-screen .rank-pages button:hover { background:#354863 }
+@media (prefers-reduced-motion:reduce) {
+  .screen-ranks .rank-moving, .screen-ranks .rank-moving em { animation:none }
+}

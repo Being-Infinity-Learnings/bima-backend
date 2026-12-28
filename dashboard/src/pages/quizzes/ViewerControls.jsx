@@ -47,7 +47,7 @@ export default function ViewerControls({ id, completed }) {
     : token ? "Anyone with the link" : "Admins only";
   const sharedContent = completed
     ? "the podium, player names and final scores"
-    : "live questions, player names and the leaderboard";
+    : "live questions, player names and the final leaderboard";
 
   return (
     <details className="viewer-controls">
@@ -67,13 +67,13 @@ export default function ViewerControls({ id, completed }) {
           <>
             <p>{token
               ? `Anyone with this link can see ${sharedContent} until you revoke it.`
-              : `A public link would share ${sharedContent} with anyone who has it.`}</p>
+              : `A public link would share ${sharedContent} with anyone who has it until revoked.`}</p>
             <div className="viewer-url">
               <input readOnly aria-label="Viewer URL" value={url} onFocus={e => e.target.select()} />
               <Button size="sm" variant="ghost" onClick={copy}><Copy size={14} /> Copy link</Button>
             </div>
-            <a href={url} target="_blank" rel="noopener noreferrer">
-              {completed ? "Open leaderboard" : "Open viewer"} <ExternalLink size={14} aria-hidden="true" />
+            <a href={`/present/${id}`} target="_blank" rel="noopener noreferrer">
+              {completed ? "Open admin leaderboard" : "Open viewer"} <ExternalLink size={14} aria-hidden="true" />
             </a>
             <Button variant={token ? "danger" : "secondary"} size="sm" onClick={() => update(token ? "DELETE" : "POST")}>
               {token ? "Revoke public link" : "Create public link"}

@@ -16,7 +16,7 @@
 const prisma = require("../../config/prisma");
 
 const store = require("./runtime.store");
-const { hasViewerRoster, voteSummary, viewerSnapshot } = require("./viewer.snapshot");
+const { historyResults, hasViewerRoster, voteSummary, viewerSnapshot } = require("./viewer.snapshot");
 
 const { QuizPhase, RuntimeConfig } = require("./runtime.constants");
 
@@ -914,7 +914,7 @@ class RuntimeEngine {
       this.runtime.viewerBoard = this.viewerStandings(rows.filter(row => !scores || scores[row.userId]));
     }
     const standings = viewerSnapshot({ ...this.runtime, phase: "COMPLETED", phaseEndsAt: null });
-    const legacyToken = await store.legacyViewerToken(this.quizId);
+    const results = historyResults(standings);
     let committed = false;
     try {
       await prisma.quiz.update({
@@ -928,8 +928,8 @@ class RuntimeEngine {
           completedAt: this.runtime.completedAt,
           viewer: {
             upsert: {
-              create: { token: legacyToken, standings },
-              update: { standings },
+              create: { standings, results },
+              update: { standings, results },
             },
           },
         },

@@ -6,7 +6,7 @@ const prisma = require("../../config/prisma");
 const redis = require("../../config/redis");
 const { hasViewerRoster, viewerPlayer, viewerSnapshot, viewerScores, voteSummary, isScoredRound } = require("../runtime/viewer.snapshot");
 const { keys, lobbyPlayers, getLeaderboard } = require("../runtime/runtime.store");
-const { loadQuiz, completedSlide, setLink, parseStandings } = require("./viewer.service");
+const { screenQuiz, loadQuiz, completedSlide, setLink, parseStandings } = require("./viewer.service");
 
 function unavailable(res) {
   return res.status(404).json({ message: "This viewer link is no longer available." });
@@ -46,7 +46,13 @@ async function recoverRound(state) {
   }
 }
 
-function sendSlide(res, slide) {
+function sendSlide(res, slide, publicAccess) {
+  if (publicAccess && slide.coinRewardsEnabled) {
+    slide = {
+      ...slide, coinRewardsEnabled: false,
+      leaderboard: slide.leaderboard?.map(({ coinsEarned, ...row }) => row),
+    };
+  }
   res.json({ data: { ...slide, receivedAt: res.locals.receivedAt, serverTime: Date.now() } });
 }
 
@@ -54,13 +60,14 @@ async function screen(req, res, publicAccess) {
   const id = req.params.id;
   const provided = req.get("X-Viewer-Token") || "";
   if (publicAccess && !/^[A-Za-z0-9_-]{43}$/.test(provided)) return unavailable(res);
-  const quiz = await loadQuiz(id);
+  const quiz = await screenQuiz(id);
   if (!quiz) return unavailable(res);
   if (publicAccess) {
     const token = quiz.viewer?.token;
     if (!token || !timingSafeEqual(Buffer.from(token), Buffer.from(provided))) return unavailable(res);
   }
-  if (quiz.status === "COMPLETED") return sendSlide(res, await completedSlide(quiz));
+  if (req.method === "HEAD") return res.sendStatus(204);
+  if (quiz.status === "COMPLETED") return sendSlide(res, await completedSlide(quiz), publicAccess);
 
   const k = keys(id);
   // Read the live runtime and retained final slide in one round trip so
@@ -87,7 +94,7 @@ async function screen(req, res, publicAccess) {
       ? await completedSlide(latest)
       : { title: latest.title, phase: "WAITING", endsAt: latest.scheduledStartTime };
   }
-  sendSlide(res, slide);
+  sendSlide(res, slide, publicAccess);
 }
 
 router.get("/public", (req, res) => screen(req, res, true));

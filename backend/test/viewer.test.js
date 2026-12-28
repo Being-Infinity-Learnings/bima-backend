@@ -74,6 +74,7 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   const { redis, stub } = await require("./viewerFixture")(t);
   const saved = [];
   let completedAt;
+  let quizReads = 0;
   const deletedId = randomUUID();
   const quizViewer = require("./viewerDatabase")();
   const lookup = t.mock.method(quizViewer, "findUnique");
@@ -90,6 +91,7 @@ test("admin and shared screens follow a real Redis runtime without joining", {
     },
     quiz: {
       findFirst: async ({ where, select }) => {
+        quizReads++;
         if (where.id !== quiz.id) return null;
         if (where.status === "COMPLETED" && !completedAt) return null;
         if (where.submissions && !saved.some(row => row.userId === where.submissions.some.userId)) return null;
@@ -161,6 +163,11 @@ test("admin and shared screens follow a real Redis runtime without joining", {
     }
   }
   assert.equal((await fetchSlide(admin, "")).status, 200);
+  const original = (await (await fetchSlide(admin, "/link", "POST")).json()).data.token;
+  const old = { "X-Viewer-Token": original };
+  assert.equal((await fetchSlide(old)).status, 200);
+  await fetchSlide(admin, "/link", "DELETE");
+  assert.equal((await fetchSlide(old)).status, 404);
   const { data } = await (await fetchSlide(admin, "/link", "POST")).json();
   const headers = { "X-Viewer-Token": data.token };
   assert.equal((await fetchSlide(headers, "")).status, 401);
@@ -184,7 +191,11 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   await manager.create({ quiz, questions: ["q", "q2", "q3", "q4"].map(id => ({ ...question, id })), currentQuestionIndex: -1, phase: "WAITING" });
   const run = fn => manager.withEngine(quiz.id, fn);
   await run(engine => engine.enterLobby());
+  const beforePoll = quizReads;
   const lobby = await watch();
+  await watch();
+  assert.equal(quizReads, beforePoll);
+  assert.equal((await fetchSlide(headers, "/public", "HEAD")).status, 204);
   assert.equal(lobby.connected, 0);
   assert.deepEqual(lobby.players, []);
   for (const view of [lobby, (await (await fetchSlide(admin, "")).json()).data]) {
@@ -382,6 +393,7 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   }
   lookup.mock.resetCalls();
   // An eviction 14 minutes in cannot extend the cache beyond minute 15.
+  await redis.del(k.viewerAccess);
   completedAt = new Date(Date.now() - 14 * 60000);
   await redis.del(k.screen);
   assert.deepEqual((await watch()).leaderboard, slide.leaderboard);
@@ -395,6 +407,7 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(slide.expiresAt, undefined);
   assert.equal(quizViewer.rows.get(quiz.id).token, data.token);
+  await redis.del(k.viewerAccess);
   completedAt = new Date(Date.now() - 365 * 86400000);
   assert.deepEqual((await watch()).leaderboard, slide.leaderboard);
   assert.equal((await mobile(headers)).status, 401);
@@ -428,13 +441,17 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal(await manager.exists(quiz.id), false);
   // Import legacy records, then clear the cache. Revocation must survive another import.
   const { migrateLegacyViewers } = require("../src/modules/quiz/viewer.service");
+  await redis.del(k.viewerAccess);
   quizViewer.rows.clear();
   await redis.set(k.link, data.token);
   await redis.set(k.screen, JSON.stringify({ ...slide, expiresAt: Date.now() + 10000 }));
   await migrateLegacyViewers();
   await redis.del(k.screen);
-  assert.deepEqual((await watch()).leaderboard, slide.leaderboard);
-  assert.equal((await watch()).expiresAt, undefined);
+  assert.equal((await fetchSlide(headers)).status, 404);
+  const imported = (await (await fetchSlide(admin, "")).json()).data;
+  assert.deepEqual(imported.leaderboard, slide.leaderboard);
+  assert.equal(imported.expiresAt, undefined);
+  assert.equal(quizViewer.rows.get(quiz.id).token, undefined);
   await fetchSlide(admin, "/link", "DELETE");
   await migrateLegacyViewers();
   assert.equal((await fetchSlide(headers)).status, 404);
@@ -444,7 +461,11 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal((await fetchSlide(headers)).status, 404);
   assert.equal((await fetchSlide({ "X-Viewer-Token": replacement })).status, 200);
 
+  await fetchSlide(admin, "/link", "DELETE");
+  assert.equal((await fetchSlide({ "X-Viewer-Token": replacement }, "/public", "HEAD")).status, 404);
+
   // With only historical answers left, recover and save the leaderboard once.
+  await redis.del(k.viewerAccess);
   quizViewer.rows.clear();
   await redis.del(k.link);
   const fallback = (await (await fetchSlide(admin, "")).json()).data;
@@ -466,6 +487,10 @@ test("admin and shared screens follow a real Redis runtime without joining", {
     ...row, coinsEarned: row.fullName === "Player 1" ? 24 : 0,
   })));
   assert.equal(quizViewer.rows.get(quiz.id).token, replacement);
+  await redis.del(k.viewerAccess);
+  const shared = (await (await fetchSlide({ "X-Viewer-Token": replacement })).json()).data;
+  assert.ok(shared.leaderboard.every(row => !("coinsEarned" in row)));
+  assert.ok((await (await fetchSlide(admin, "")).json()).data.leaderboard.every(row => Number.isInteger(row.coinsEarned)));
   await redis.del(k.screen);
   assert.deepEqual(await completedSlide(rewardQuiz), upgraded);
 });

@@ -107,4 +107,15 @@ function viewerSnapshot(state) {
   return snapshot;
 }
 
-module.exports = { hasViewerRoster, voteSummary, isScoredRound, viewerScores, viewerSnapshot, viewerPlayer };
+function historyResults({ leaderboard, totalParticipants }) {
+  return {
+    createMany: {
+      data: leaderboard.map(({ avatar, rank, totalScore }) => ({
+        avatar, rank, totalScore, totalParticipants,
+      })),
+      skipDuplicates: true,
+    },
+  };
+}
+
+module.exports = { historyResults, hasViewerRoster, voteSummary, isScoredRound, viewerScores, viewerSnapshot, viewerPlayer };

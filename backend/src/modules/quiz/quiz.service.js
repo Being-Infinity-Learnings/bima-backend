@@ -1,6 +1,6 @@
 const prisma = require("../../config/prisma");
 const { viewerPlayer } = require("../runtime/viewer.snapshot");
-const { reconstructStandings } = require("./viewer.service");
+const { invalidateViewer, persistSlide } = require("./viewer.service");
 const validationService = require("./quiz-validation.service");
 const imageService = require("../upload/image.service");
 const runtimeManager = require("../runtime/runtime.manager");
@@ -50,6 +50,7 @@ async function createQuiz(data, userId) {
       coverImageUrl: coverImageUrl ?? null,
 
       visibility: data.visibility ?? "PUBLIC",
+      streakEnabled: data.visibility !== "RESTRICTED",
 
       defaultTimer: data.defaultTimer,
 
@@ -188,6 +189,8 @@ async function updateQuiz(id, data) {
     data: updateData,
   });
 
+  if (existingQuiz.status === "SCHEDULED") await invalidateViewer(id);
+
   // A DRAFT quiz has no BullMQ start job to touch. A SCHEDULED quiz does
   // — if its scheduledStartTime just changed, reschedule (cancel + add)
   // so it still starts at (new scheduledStartTime - lobby time).
@@ -214,11 +217,9 @@ async function deleteQuiz(id) {
   await cancelQuizStart(id);
   await runtimeManager.destroy(id);
 
-  return prisma.quiz.delete({
-    where: {
-      id,
-    },
-  });
+  const deleted = await prisma.quiz.delete({ where: { id } });
+  await invalidateViewer(id);
+  return deleted;
 }
 
 /** Publish a quiz */
@@ -569,7 +570,7 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
         id: true,
         title: true,
         defaultTimer: true,
-        viewer: { select: { standings: true } },
+        coinRewardsEnabled: true,
         completedAt: true,
         scheduledStartTime: true,
         _count: { select: { quizQuestions: true } },
@@ -595,26 +596,35 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
     coinsByQuiz.set(txn.referenceId, txn.amount);
   }
 
-  const results = await Promise.all(
-    quizzes.map(async (quiz) => {
-      // Keep history summaries consistent with the podium, including tied
-      // scores and participants who never submitted an answer.
-      const board = quiz.viewer?.standings ?? await reconstructStandings(quiz);
+  const keys = quizzes.map(({ id }) => ({
+    quizId: id, avatar: viewerPlayer(id, { userId: user.id }).avatar,
+  }));
+  const rows = keys.length ? await prisma.quizViewerResult.findMany({ where: { OR: keys } }) : [];
+  const byQuiz = new Map(rows.map(row => [row.quizId, row]));
+  // Bound concurrent legacy rebuilds even on the largest history page.
+  const missing = quizzes.filter(quiz => !byQuiz.has(quiz.id));
+  for (let i = 0; i < missing.length; i += 3) {
+    await Promise.all(missing.slice(i, i + 3).map(async quiz => {
+      const board = await persistSlide(quiz);
       const { avatar } = viewerPlayer(quiz.id, { userId: user.id });
       const mine = board.leaderboard.find(row => row.avatar === avatar);
+      byQuiz.set(quiz.id, { ...mine, totalParticipants: board.totalParticipants });
+    }));
+  }
 
-      return {
-        quizId: quiz.id,
-        title: quiz.title,
-        completedAt: quiz.completedAt ?? quiz.scheduledStartTime,
-        rank: mine?.rank ?? null,
-        totalParticipants: board.totalParticipants,
-        score: mine?.totalScore ?? 0,
-        totalQuestions: quiz._count.quizQuestions,
-        coinsEarned: coinsByQuiz.get(quiz.id) ?? 0,
-      };
-    }),
-  );
+  const results = quizzes.map(quiz => {
+    const mine = byQuiz.get(quiz.id);
+    return {
+      quizId: quiz.id,
+      title: quiz.title,
+      completedAt: quiz.completedAt ?? quiz.scheduledStartTime,
+      rank: mine?.rank ?? null,
+      totalParticipants: mine.totalParticipants,
+      score: mine?.totalScore ?? 0,
+      totalQuestions: quiz._count.quizQuestions,
+      coinsEarned: coinsByQuiz.get(quiz.id) ?? 0,
+    };
+  });
 
   return {
     results,

@@ -46,7 +46,8 @@ function Screen({ id, token }) {
   }, [deadline]);
 
   useEffect(() => followViewer({
-    read: signal => readViewer(id, token, signal),
+    read: (signal, checkOnly) => readViewer(id, token, signal, checkOnly),
+    onConnected: () => setNotice(""),
     onUpdate(data, received) {
       setNow(received);
       setSlide(previous => nextSlide(previous, data, received));
@@ -71,7 +72,7 @@ function Screen({ id, token }) {
   const { phase, title, question, leaderboard, endsAt } = slide;
   const mode = screenMode(slide);
   const ranked = mode === "standings";
-  const exportReady = ranked && canExportStandings(slide);
+  const exportReady = token === null && ranked && canExportStandings(slide);
   const remaining = Math.max(0, slide.deadline - now);
   const seconds = Math.ceil(remaining / 1000);
   const countdown = seconds >= 3600 ? new Date(endsAt).toLocaleString()
@@ -137,13 +138,13 @@ function Screen({ id, token }) {
         {final && ranked ? (
           <div className="result-toolbar">
             <div className="result-label"><Trophy size="1.15em" aria-hidden="true" />{label}</div>
-            <button
+            {token === null && <button
               className="final-export"
               disabled={!exportReady}
               onClick={() => setExportOpen(true)}
             >
               <Download size="1.15em" aria-hidden="true" /> Export
-            </button>
+            </button>}
             {fullscreenButton}
           </div>
         ) : (
@@ -281,7 +282,8 @@ function Podium({ rows }) {
 }
 
 function Standings({ rows, final, showCoins }) {
-  const list = useRef(null);
+  const [page, setPage] = useState(0);
+  const [paused, setPaused] = useState(false);
   const [query, setQuery] = useState("");
   const search = useRef(null);
   const term = query.trim().toLowerCase();
@@ -289,26 +291,26 @@ function Standings({ rows, final, showCoins }) {
   useLayoutEffect(() => {
     const board = search.current?.closest("aside");
     if (board && board.getBoundingClientRect().top < 0) board.scrollIntoView();
-  }, [query]);
-  const visibleRows = final && term
+  }, [query, page]);
+  const matches = final && term
     ? rows.filter(row => (row.fullName || "Player").toLowerCase().includes(term))
     : rows;
 
-  // Animate each changed player once when they enter the scroll area this round.
-  // Repeated polls keep the same keyed rows and must not replay the animation.
+  const size = final ? 50 : LIVE_ROWS;
+  const pages = Math.max(1, Math.ceil(matches.length / size));
+  const current = Math.min(page, pages - 1);
+  const visibleRows = matches.slice(current * size, (current + 1) * size);
+
   useEffect(() => {
-    if (final || !window.IntersectionObserver || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const root = list.current;
-    const observer = new IntersectionObserver(entries => {
-      for (const { target, isIntersecting } of entries) {
-        if (!isIntersecting) continue;
-        target.firstElementChild.classList.add("rank-moving");
-        observer.unobserve(target);
-      }
-    }, { root });
-    root.querySelectorAll(".up, .down").forEach(row => observer.observe(row));
-    return () => observer.disconnect();
-  }, [final, rows.length]);
+    if (final || paused || pages === 1) return;
+    const timer = setInterval(() => setPage(p => (p + 1) % pages), 5000);
+    return () => clearInterval(timer);
+  }, [final, paused, pages]);
+
+  function move(delta) {
+    setPaused(true);
+    setPage((current + delta + pages) % pages);
+  }
 
   return (
     <aside className={showCoins ? "with-coins" : undefined} style={final ? { animationDelay: `${Math.min(rows.length, 3) * REVEAL_INTERVAL}ms` } : undefined}>
@@ -317,16 +319,17 @@ function Standings({ rows, final, showCoins }) {
           <div className="final-heading">
             <h2><Trophy aria-hidden="true" /> Full leaderboard</h2>
             <p aria-live="polite">
-              {term && `${visibleRows.length.toLocaleString()} of `}
+              {term && `${matches.length.toLocaleString()} of `}
               {rows.length.toLocaleString()} {rows.length === 1 ? "participant" : "participants"}
             </p>
           </div>
           <div className="final-search">
             <Search size={18} aria-hidden="true" />
             <input type="search" ref={search} aria-label="Search leaderboard by name"
-              placeholder="Search by name" value={query} onChange={e => setQuery(e.target.value)} />
+              placeholder="Search by name" value={query} onChange={e => { setPage(0); setQuery(e.target.value); }} />
             {query && (
               <button aria-label="Clear search" onClick={() => {
+                setPage(0);
                 setQuery("");
                 search.current.focus();
               }}><X size={17} /></button>
@@ -347,16 +350,23 @@ function Standings({ rows, final, showCoins }) {
       ) : (
         <p className="final-empty">{rows.length ? "No matching players. Try a different name." : "No participants."}</p>
       ))}
-      <ol ref={list} className="screen-ranks" aria-label={final ? "Final standings" : "Live standings"}
-        style={final ? undefined : { "--live-rows": LIVE_ROWS }}
-        tabIndex={!final && rows.length > LIVE_ROWS ? 0 : undefined}>
+      {pages > 1 && (
+        <nav className="rank-pages" aria-label="Leaderboard pages">
+          <button onClick={() => move(-1)} aria-label="Previous page">‹</button>
+          <span>{current + 1} / {pages}</span>
+          <button onClick={() => move(1)} aria-label="Next page">›</button>
+          {!final && <button onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</button>}
+        </nav>
+      )}
+      <ol className="screen-ranks" aria-label={final ? "Final standings" : "Live standings"}
+        style={final ? undefined : { "--live-rows": LIVE_ROWS }}>
         {visibleRows.map(row => {
           const { change, offset } = rankMovement(row);
           const direction = change > 0 ? "up" : change < 0 ? "down" : "";
           return (
             <li key={row.avatar ?? row.rank} className={direction} data-rank={row.rank}>
               <b>{row.rank}</b>
-              <div style={!final && change ? { "--start": `${offset * 100}%` } : undefined}>
+              <div className={!final && change ? "rank-moving" : undefined} style={!final && change ? { "--start": `${offset * 100}%` } : undefined}>
                 <PlayerAvatar fullName={row.fullName} />
                 <span title={row.fullName}>{row.fullName || "Player"}</span>
                 {change !== 0 && (

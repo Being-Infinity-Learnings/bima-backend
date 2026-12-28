@@ -33,3 +33,41 @@ test("a stalled leaderboard read cannot overwrite the next question or stop poll
   t.mock.timers.tick(10000);
   assert.equal(reads.length, 3);
 });
+
+test("completed screens check access, refresh on resume and stop on revocation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  globalThis.document = new EventTarget();
+  globalThis.window = new EventTarget();
+  const reads = [];
+  const errors = [];
+  let revoked = false;
+  const stop = followViewer({
+    read: async (_, checkOnly) => {
+      reads.push(checkOnly);
+      if (revoked) throw { status: 404 };
+      return checkOnly ? null : { phase: "COMPLETED" };
+    },
+    onUpdate: data => assert.equal(data.phase, "COMPLETED"),
+    onError: denied => errors.push(denied),
+  });
+  t.after(() => {
+    stop();
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  await Promise.resolve();
+  t.mock.timers.tick(10000);
+  await Promise.resolve();
+  document.hidden = true;
+  t.mock.timers.tick(10000);
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await Promise.resolve();
+  revoked = true;
+  t.mock.timers.tick(10000);
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(20000);
+  assert.deepEqual(reads, [false, true, false, true]);
+  assert.deepEqual(errors, [true]);
+});
