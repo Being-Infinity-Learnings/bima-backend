@@ -1,6 +1,7 @@
 // Full notification console for admins.
 // Compose, schedule, and target push notifications. View send history.
 import { useState, useEffect, useCallback } from "react";
+import { Trash2 } from "lucide-react";
 import { groupsApi } from "../../services/api.service.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import {
@@ -469,13 +470,30 @@ function HistoryRow({ notif, onDelete }) {
         />
         <Badge label={notif.status} customColors={statusColors} />
         {notif.status === "PENDING" && (
-          <Button
-            size="sm"
-            variant="danger"
+          <button
+            type="button"
             onClick={() => onDelete(notif)}
+            title="Delete scheduled notification"
+            aria-label="Delete scheduled notification"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 6,
+              borderRadius: 8,
+              background: T.danger.bg,
+              color: T.danger.text,
+              border: `1px solid ${T.danger.dot}40`,
+              cursor: "pointer",
+              transition: "opacity 0.15s, transform 0.1s",
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.85")}
+            onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
+            onMouseDown={(e) => (e.currentTarget.style.transform = "scale(0.95)")}
+            onMouseUp={(e) => (e.currentTarget.style.transform = "scale(1)")}
           >
-            Delete
-          </Button>
+            <Trash2 size={15} />
+          </button>
         )}
       </div>
     </div>
@@ -517,7 +535,7 @@ export default function NotificationsPage() {
     groupsApi
       .getAll()
       .then(setGroups)
-      .catch(() => {});
+      .catch(() => { });
   }, [loadHistory]);
 
   const pendingCount = history.filter((n) => n.status === "PENDING").length;
