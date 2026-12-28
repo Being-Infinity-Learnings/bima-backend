@@ -282,7 +282,6 @@ function Podium({ rows }) {
 }
 
 function Standings({ rows, final, showCoins }) {
-  const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
   const search = useRef(null);
   const term = query.trim().toLowerCase();
@@ -290,21 +289,10 @@ function Standings({ rows, final, showCoins }) {
   useLayoutEffect(() => {
     const board = search.current?.closest("aside");
     if (board && board.getBoundingClientRect().top < 0) board.scrollIntoView();
-  }, [query, page]);
+  }, [query]);
   const matches = final && term
     ? rows.filter(row => (row.fullName || "Player").toLowerCase().includes(term))
     : rows;
-
-  const pageSize = 50;
-  const pages = final ? Math.max(1, Math.ceil(matches.length / pageSize)) : 1;
-  const current = Math.min(page, pages - 1);
-  const visibleRows = final
-    ? matches.slice(current * pageSize, (current + 1) * pageSize)
-    : rows;
-
-  function move(delta) {
-    setPage((current + delta + pages) % pages);
-  }
 
   return (
     <aside className={showCoins ? "with-coins" : undefined} style={final ? { animationDelay: `${Math.min(rows.length, 3) * REVEAL_INTERVAL}ms` } : undefined}>
@@ -320,10 +308,9 @@ function Standings({ rows, final, showCoins }) {
           <div className="final-search">
             <Search size={18} aria-hidden="true" />
             <input type="search" ref={search} aria-label="Search leaderboard by name"
-              placeholder="Search by name" value={query} onChange={e => { setPage(0); setQuery(e.target.value); }} />
+              placeholder="Search by name" value={query} onChange={e => setQuery(e.target.value)} />
             {query && (
               <button aria-label="Clear search" onClick={() => {
-                setPage(0);
                 setQuery("");
                 search.current.focus();
               }}><X size={17} /></button>
@@ -336,7 +323,7 @@ function Standings({ rows, final, showCoins }) {
           <p>{rows.length} {rows.length === 1 ? "participant" : "participants"}</p>
         </>
       )}
-      {final && (visibleRows.length ? (
+      {final && (matches.length ? (
         <div className="final-labels" aria-hidden="true">
           <span>Rank</span><span>Player</span><span>Points</span>
           {showCoins && <span><small>Coins earned</small></span>}
@@ -344,17 +331,10 @@ function Standings({ rows, final, showCoins }) {
       ) : (
         <p className="final-empty">{rows.length ? "No matching players. Try a different name." : "No participants."}</p>
       ))}
-      {pages > 1 && (
-        <nav className="rank-pages" aria-label="Leaderboard pages">
-          <button onClick={() => move(-1)} aria-label="Previous page">‹</button>
-          <span>{current + 1} / {pages}</span>
-          <button onClick={() => move(1)} aria-label="Next page">›</button>
-        </nav>
-      )}
       <ol className="screen-ranks" aria-label={final ? "Final standings" : "Live standings"}
         tabIndex={!final && rows.length > LIVE_ROWS ? 0 : undefined}
         style={final ? undefined : { "--live-rows": LIVE_ROWS }}>
-        {visibleRows.map(row => {
+        {matches.map(row => {
           const { change, offset } = rankMovement(row);
           const direction = change > 0 ? "up" : change < 0 ? "down" : "";
           return (
