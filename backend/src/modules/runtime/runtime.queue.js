@@ -110,12 +110,12 @@ function pendingPhaseJobKey(quizId) {
 // sequence isn't atomic, and two callers interleaving it can orphan or
 // wrongly remove a job. The lock-free submit path uses
 // scheduleEarlyFinish() below instead.
-async function schedulePhaseAction(quizId, action, deadline, questionIndex) {
+async function schedulePhaseAction(quizId, action, deadline, questionIndex, version) {
   await cancelPhaseAction(quizId);
 
   const job = await runtimeQueue.add(
     action,
-    { quizId, action, questionIndex },
+    { quizId, action, questionIndex, version },
     {
       delay: Math.max(deadline - Date.now(), 0),
       removeOnComplete: true,
@@ -137,10 +137,10 @@ async function schedulePhaseAction(quizId, action, deadline, questionIndex) {
 // job runs, finishQuestion's own scheduleNext() cancels it; if it's already
 // active, finishQuestion() sees the question is already finished and does
 // nothing.
-async function scheduleEarlyFinish(quizId, questionIndex) {
+async function scheduleEarlyFinish(quizId, questionIndex, version) {
   await runtimeQueue.add(
     "finishQuestion",
-    { quizId, action: "finishQuestion", questionIndex },
+    { quizId, action: "finishQuestion", questionIndex, version },
     {
       jobId: `quiz-finish-${quizId}-${questionIndex}`,
       removeOnComplete: true,
@@ -179,7 +179,22 @@ async function cancelPhaseAction(quizId) {
   await redis.del(key);
 }
 
+// A payout can outlive the runtime. Store only the inputs to the coin
+// formula, without names, answers or profile details.
+async function scheduleRewardRetry(quizId, leaderboard, maxPossibleScore) {
+  const scores = leaderboard.map(({ userId, totalScore, rank }) => ({ userId, totalScore, rank }));
+  await runtimeQueue.add("retry-quiz-rewards", { quizId, scores, maxPossibleScore }, {
+    jobId: `quiz-rewards-${quizId}`,
+    delay: 3000,
+    attempts: 10,
+    backoff: { type: "exponential", delay: 5000 },
+    removeOnComplete: true,
+    removeOnFail: { age: 7 * 86400, count: 100 },
+  });
+}
+
 module.exports = {
+  scheduleRewardRetry,
   runtimeQueue,
 
   scheduleQuizStart,

@@ -5,6 +5,9 @@ import { clockSample } from "./viewerTiming.js";
 export function followViewer({ read, onUpdate, onError }) {
   let timer;
   let current;
+  let latestVersion = -1;
+  let timeout = 3000;
+  let expiredSince;
   let stopped = false;
 
   function refresh() {
@@ -17,19 +20,37 @@ export function followViewer({ read, onUpdate, onError }) {
     // Do not depend on fetch rejecting on abort. Token acquisition or a
     // suspended network request can otherwise block all subsequent reads.
     timer = setTimeout(() => {
+      timeout = Math.min(timeout * 2, 15000);
       onError(false);
       refresh();
-    }, 3000);
+    }, timeout);
 
     read(request.signal).then(data => {
       if (stopped || request.signal.aborted) return;
       const received = Date.now();
       clearTimeout(timer);
-      onUpdate(data, received);
+      timeout = Math.max(3000, (received - started) * 1.5);
+      if (data.version < latestVersion ||
+          (latestVersion >= 0 && data.phase === "WAITING" && data.version == null)) {
+        timer = setTimeout(refresh, 250);
+        return;
+      }
+      latestVersion = data.version ?? latestVersion;
       const interval = data.phase === "COMPLETED" ? 10000
         : data.phase === "WAITING" ? 1000 : 500;
       const serverNow = received + clockSample(data, received).offset;
       const untilEnd = Date.parse(data.endsAt) - serverNow;
+      if (untilEnd <= 0 && data.phase !== "COMPLETED") {
+        expiredSince ??= received;
+        if (received - expiredSince >= 1500) {
+          onError(false, true);
+          timer = setTimeout(refresh, 250);
+          return;
+        }
+      } else {
+        expiredSince = undefined;
+      }
+      onUpdate(data, received);
       const delay = Math.max(75, interval - (received - started));
       // Poll close to a transition until the worker commits the next phase.
       const boundary = untilEnd > 0 ? untilEnd + 20 : untilEnd > -1500 ? 100 : interval;

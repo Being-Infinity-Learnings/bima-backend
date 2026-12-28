@@ -208,6 +208,12 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal(live.question.text, "Pick one");
   assert.equal(live.question.options[0].correct, undefined);
   await Promise.all([submit(0, "q", "a"), submit(1, "q", "b"), submit(2, "q", "a")]);
+  const prior = playerState;
+  players[0].emit("joinQuiz", { quizId: quiz.id });
+  const [answerSnapshot] = await once(players[0], "quizJoined");
+  assert.deepEqual(answerSnapshot.data.selectedOptionIds, ["a"]);
+  assert.equal(answerSnapshot.data.version, prior.version);
+  assert.equal(playerState, prior);
   await submit(0, "q", "b", "answerSubmissionError");
   assert.equal(await store.submissionsCount(quiz.id), 3);
   assert.equal((await watch()).responses, undefined);
@@ -309,6 +315,9 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal(duringCleanup.leaderboard.length, 12);
   await redis.set(k.state, runtime);
   await run(engine => engine.complete());
+  players[0].emit("joinQuiz", { quizId: quiz.id });
+  const [recoveredFinal] = await once(players[0], "finalResults");
+  assert.equal(recoveredFinal.data.totalScore, playerResults.get("0").totalScore);
   const slide = await watch();
   assert.equal(slide.phase, "COMPLETED");
   assert.equal(slide.leaderboard.length, 12);
@@ -334,7 +343,7 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   }
   const Engine = require("../src/modules/runtime/runtime.engine");
   const engine = new Engine({ quiz, previousRanks: { one: 6, two: 2 } });
-  engine.broadcastStandings([
+  engine.prepareStandings([
     { userId: "one", fullName: "Sam", rank: 2, totalScore: 900 },
     { userId: "two", fullName: "Sam", rank: 6, totalScore: 300 },
   ]);

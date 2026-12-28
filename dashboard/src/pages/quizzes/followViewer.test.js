@@ -22,6 +22,9 @@ test("a stalled leaderboard read cannot overwrite the next question or stop poll
   t.mock.timers.tick(3000);
   assert.equal(reads[0].signal.aborted, true);
   assert.deepEqual(errors, [false]);
+  // A consistently slow connection must get a longer second attempt.
+  t.mock.timers.tick(4000);
+  assert.equal(reads[1].signal.aborted, false);
   reads[1].resolve({ phase: "QUESTION" });
   await Promise.resolve();
   reads[0].resolve({ phase: "LEADERBOARD" });
@@ -32,4 +35,38 @@ test("a stalled leaderboard read cannot overwrite the next question or stop poll
   stop();
   t.mock.timers.tick(10000);
   assert.equal(reads.length, 3);
+});
+
+test("expired snapshots trigger resync and older versions cannot rewind the viewer", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+  globalThis.document = new EventTarget();
+  globalThis.window = new EventTarget();
+  const updates = [];
+  const errors = [];
+  let version = 4;
+  const stop = followViewer({
+    read: async () => ({
+      phase: version === 5 ? "QUESTION" : "LEADERBOARD",
+      version, serverTime: Date.now(),
+      endsAt: new Date(version === 5 ? 30000 : 7000).toISOString(),
+    }),
+    onUpdate: data => updates.push(data.version),
+    onError: (_, expired) => errors.push(expired),
+  });
+  t.after(() => {
+    stop();
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  await Promise.resolve();
+  t.mock.timers.tick(1600);
+  await Promise.resolve();
+  assert.deepEqual(errors, [true]);
+  version = 5;
+  t.mock.timers.tick(250);
+  await Promise.resolve();
+  version = 4;
+  t.mock.timers.tick(500);
+  await Promise.resolve();
+  assert.deepEqual(updates, [4, 5]);
 });

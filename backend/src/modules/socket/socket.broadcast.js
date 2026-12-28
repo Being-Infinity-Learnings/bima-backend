@@ -32,26 +32,26 @@ function broadcastLeaderboard(quizId, payload) {
 // Emit per-user question results. Targets each user's personal room
 // (`user:{userId}`) instead of a process-local socket lookup, so it
 // reaches the user regardless of which instance their socket is on.
-function broadcastQuestionResults(results) {
+function broadcastQuestionResults(results, metadata) {
   const io = getIO();
 
   for (const [userId, payload] of results) {
     io.to(`user:${userId}`).emit("questionResults", {
       success: true,
 
-      data: payload,
+      data: { ...payload, ...metadata },
     });
   }
 }
 
 // Emit final results to each connected user, same room-based targeting.
-function broadcastFinalResults(results) {
+function broadcastFinalResults(results, metadata) {
   const io = getIO();
 
   for (const [userId, payload] of results) {
     io.to(`user:${userId}`).emit("finalResults", {
       success: true,
-      data: payload,
+      data: { ...payload, ...metadata },
     });
   }
 }

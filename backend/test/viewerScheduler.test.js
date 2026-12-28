@@ -66,11 +66,11 @@ test("scheduled rounds reach the viewer through Redis and BullMQ", {
     questions: [questions[0]], currentQuestionIndex: -1, phase: "WAITING",
   });
   const save = store.saveState;
-  store.saveState = async (quizId, state) => {
+  store.saveState = async (quizId, state, token) => {
     if (quizId === instant && state.phase === "LOBBY") {
       await new Promise(resolve => setTimeout(resolve, 200));
     }
-    return save(quizId, state);
+    return save(quizId, state, token);
   };
   // No viewer or link for this quiz. Both participants answering must
   // advance it before the 30-second timer, through the normal phase worker.

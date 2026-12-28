@@ -49,7 +49,11 @@ function Screen({ id, token }) {
       setSlide(previous => nextSlide(previous, data, received));
       setNotice("");
     },
-    onError(denied) {
+    onError(denied, expired) {
+      if (expired) {
+        setNotice("Waiting for the next quiz update…");
+        return;
+      }
       if (denied) setSlide(null);
       setNotice(denied
         ? "This link is unavailable or you don’t have access."
