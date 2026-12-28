@@ -2,11 +2,11 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import QuizExportModal from "../analytics/QuizExportModal.jsx";
 import { useLocation, useParams } from "react-router-dom";
-import { Download, Maximize, Minimize, Check, Trophy, Crown, Search, X, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
+import { Download, Maximize, Minimize, Check, Trophy, Crown, Search, X } from "lucide-react";
 import { readViewer } from "../../services/api.service.js";
 import { APP_CONFIG } from "../../config/app.config.js";
 import { followViewer } from "./followViewer.js";
-import { nextSlide, nextTick, isFinalSlide, canExportStandings, screenMode, rankMovement } from "./viewerTiming.js";
+import { nextSlide, nextTick, isFinalSlide, canExportStandings, screenMode, rankMovement, LIVE_ROWS } from "./viewerTiming.js";
 import { LobbyPlayers, PlayerAvatar } from "./ViewerPlayers.jsx";
 import coinIcon from "../../config/assets/bi-coin.webp";
 import "./Viewer.css";
@@ -280,12 +280,8 @@ function Podium({ rows }) {
   );
 }
 
-const PAGE_SIZE = 10;
-
 function Standings({ rows, final, showCoins }) {
-  const [page, setPage] = useState(0);
-  const [paused, setPaused] = useState(false);
-  const pages = final ? 1 : Math.ceil(rows.length / PAGE_SIZE);
+  const list = useRef(null);
   const [query, setQuery] = useState("");
   const search = useRef(null);
   const term = query.trim().toLowerCase();
@@ -294,29 +290,25 @@ function Standings({ rows, final, showCoins }) {
     const board = search.current?.closest("aside");
     if (board && board.getBoundingClientRect().top < 0) board.scrollIntoView();
   }, [query]);
-  const visibleRows = final
-    ? term ? rows.filter(row => (row.fullName || "Player").toLowerCase().includes(term)) : rows
-    : rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-  // Animate each page only on its first appearance in this round.
-  const [seen, setSeen] = useState(() => new Set());
-  const animate = !final && !seen.has(page);
+  const visibleRows = final && term
+    ? rows.filter(row => (row.fullName || "Player").toLowerCase().includes(term))
+    : rows;
 
+  // Animate each changed player once when they enter the scroll area this round.
+  // Repeated polls keep the same keyed rows and must not replay the animation.
   useEffect(() => {
-    if (!animate) return;
-    const timer = setTimeout(() => setSeen(previous => new Set(previous).add(page)), 1750);
-    return () => clearTimeout(timer);
-  }, [page, animate]);
-
-  useEffect(() => {
-    if (paused || pages < 2) return;
-    const timer = setInterval(() => setPage(p => (p + 1) % pages), 5000);
-    return () => clearInterval(timer);
-  }, [paused, pages]);
-
-  function move(delta) {
-    setPaused(true);
-    setPage(p => (p + delta + pages) % pages);
-  }
+    if (final || !window.IntersectionObserver || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const root = list.current;
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        target.firstElementChild.classList.add("rank-moving");
+        observer.unobserve(target);
+      }
+    }, { root });
+    root.querySelectorAll(".up, .down").forEach(row => observer.observe(row));
+    return () => observer.disconnect();
+  }, [final, rows.length]);
 
   return (
     <aside className={showCoins ? "with-coins" : undefined} style={final ? { animationDelay: `${Math.min(rows.length, 3) * REVEAL_INTERVAL}ms` } : undefined}>
@@ -355,15 +347,16 @@ function Standings({ rows, final, showCoins }) {
       ) : (
         <p className="final-empty">{rows.length ? "No matching players. Try a different name." : "No participants."}</p>
       ))}
-      <ol key={page} className="screen-ranks">
+      <ol ref={list} className="screen-ranks" aria-label={final ? "Final standings" : "Live standings"}
+        style={final ? undefined : { "--live-rows": LIVE_ROWS }}
+        tabIndex={!final && rows.length > LIVE_ROWS ? 0 : undefined}>
         {visibleRows.map(row => {
-          const { change, offset } = rankMovement(row, page, PAGE_SIZE);
+          const { change, offset } = rankMovement(row);
           const direction = change > 0 ? "up" : change < 0 ? "down" : "";
           return (
             <li key={row.avatar ?? row.rank} className={direction} data-rank={row.rank}>
               <b>{row.rank}</b>
-              <div className={animate && change ? "rank-moving" : ""}
-                style={animate && change ? { "--start": `${offset * 100}%` } : undefined}>
+              <div style={!final && change ? { "--start": `${offset * 100}%` } : undefined}>
                 <PlayerAvatar fullName={row.fullName} />
                 <span title={row.fullName}>{row.fullName || "Player"}</span>
                 {change !== 0 && (
@@ -384,16 +377,6 @@ function Standings({ rows, final, showCoins }) {
           );
         })}
       </ol>
-      {pages > 1 && (
-        <nav aria-label="Leaderboard pages">
-          <button aria-label="Previous page" onClick={() => move(-1)}><ChevronLeft /></button>
-          {page + 1} / {pages}
-          <button aria-label="Next page" onClick={() => move(1)}><ChevronRight /></button>
-          <button aria-label={paused ? "Resume" : "Pause"} onClick={() => setPaused(!paused)}>
-            {paused ? <Play /> : <Pause />}
-          </button>
-        </nav>
-      )}
     </aside>
   );
 }

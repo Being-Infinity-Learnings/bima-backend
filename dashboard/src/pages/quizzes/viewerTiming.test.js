@@ -81,11 +81,13 @@ test("a missed reveal goes directly to final standings", () => {
   assert.equal(screenMode(nextSlide(null, results, 2000), 2000), "standings");
 });
 
-test("players travel from their previous row or the edge of the visible page", () => {
-  assert.deepEqual(rankMovement({ previousRank: 6, rank: 2 }, 0, 10), { change: 4, offset: 4 });
-  assert.deepEqual(rankMovement({ previousRank: 2, rank: 6 }, 0, 10), { change: -4, offset: -4 });
-  assert.deepEqual(rankMovement({ previousRank: 82, rank: 2 }, 0, 10), { change: 80, offset: 9 });
-  assert.deepEqual(rankMovement({ previousRank: null, rank: 1 }, 0, 10), { change: 0, offset: 0 });
+test("rank changes animate in either direction and large jumps stay bounded", () => {
+  assert.deepEqual(rankMovement({ previousRank: 6, rank: 2 }), { change: 4, offset: 4 });
+  assert.deepEqual(rankMovement({ previousRank: 2, rank: 6 }), { change: -4, offset: -4 });
+  assert.deepEqual(rankMovement({ previousRank: 82, rank: 2 }), { change: 80, offset: 10 });
+  assert.deepEqual(rankMovement({ previousRank: 2, rank: 82 }), { change: -80, offset: -10 });
+  assert.deepEqual(rankMovement({ previousRank: 102, rank: 98 }), { change: 4, offset: 4 });
+  assert.deepEqual(rankMovement({ previousRank: null, rank: 1 }), { change: 0, offset: 0 });
 });
 
 test("a slow first response accounts for transit and improves on the next clock sample", () => {

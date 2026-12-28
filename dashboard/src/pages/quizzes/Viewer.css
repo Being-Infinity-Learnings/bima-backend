@@ -89,7 +89,6 @@
   .quiz-screen header strong { order:1; flex:1 0 40% }
   .quiz-screen header span { order:2; max-width:55% }
 }
-.quiz-screen nav { display:flex; align-items:center; justify-content:center; gap:10px }
 @media (min-width:851px) {
   .quiz-screen aside, .screen-breakdown { font-size:clamp(14px,min(1.4vw,2.2vh),32px) }
 
@@ -104,6 +103,15 @@
 .ranked .screen-options { grid-template-columns:1fr; font-size:1em }
 .ranked .screen-options > div { min-height:3.5em }
 .screen-ranks { list-style:none; overflow:hidden }
+.ranked .screen-ranks {
+  max-height:calc(var(--live-rows) * 2.55em); overflow-y:auto;
+  /* Overlay scrollbars ignore scrollbar-gutter, so keep scores inset too. */
+  scrollbar-gutter:stable; margin-inline-end:-10px; padding-inline-end:14px;
+  scrollbar-width:thin; scrollbar-color:#526888 #0b1425;
+}
+.ranked .screen-ranks strong { flex:none; white-space:nowrap }
+.ranked .screen-ranks span { min-width:0 }
+.ranked .screen-ranks:focus-visible { outline:2px solid #b5e82c; outline-offset:4px }
 .screen-ranks li { height:2.55em; display:flex; align-items:center }
 .screen-ranks li > b { text-align:center; margin-right:.7em }
 .screen-ranks li[data-rank="1"] > b { color:#ffe277 }
@@ -123,9 +131,10 @@
 .screen-ranks .up em { color:#a4f5be; background:#143734 }
 .screen-ranks .down em { color:#ffb19d; background:#3c2631 }
 .screen-ranks .up > div { position:relative; z-index:1 }
-.screen-ranks .rank-moving { animation:viewer-rank .62s cubic-bezier(.22,.75,.2,1) both }
-.screen-ranks .rank-moving em { animation:viewer-pop .28s .35s both }
+.screen-ranks .rank-moving { animation:viewer-rank .62s cubic-bezier(.22,.75,.2,1) }
+.screen-ranks .rank-moving em { animation:viewer-pop .28s .35s backwards }
 .screen-ranks .up .rank-moving { --highlight:#1d493e; --line:#6ee7a4 }
+.screen-ranks .down .rank-moving { --highlight:#472534; --line:#ff9385 }
 @keyframes viewer-rank {
   0% { transform:translateY(var(--start)); background-color:#101c30 }
   20% { transform:translateY(var(--start)) scale(.98); background-color:var(--highlight,#1b2539) }
@@ -270,8 +279,11 @@
   to { opacity:1; transform:none }
 }
 @media(max-width:850px) {
-  .screen-ranks li > div { gap:.4em; padding:0 .2em }
+  .ranked .screen-ranks li > div { gap:.4em; padding:0 .2em }
   .screen-ranks li > b { margin-right:.25em }
+}
+@media(max-width:380px) {
+  .ranked .screen-ranks .player-avatar { display:none }
 }
 @media (prefers-reduced-motion:reduce) {
   .quiz-screen * { animation:none !important }

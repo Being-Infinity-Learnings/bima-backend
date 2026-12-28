@@ -52,10 +52,10 @@ export function screenMode(slide) {
   return slide.phase === "QUESTION" ? "question" : "lobby";
 }
 
-// Rows on another page enter from the corresponding edge of the list.
-export function rankMovement({ previousRank, rank }, page, pageSize) {
-  if (!previousRank) return { change: 0, offset: 0 };
-  const first = page * pageSize + 1;
-  const origin = Math.max(first - 1, Math.min(first + pageSize, previousRank));
-  return { change: previousRank - rank, offset: origin - rank };
+// Keep large jumps within one scroll area while reporting the full rank change.
+export const LIVE_ROWS = 10;
+
+export function rankMovement({ previousRank, rank }) {
+  const change = previousRank ? previousRank - rank : 0;
+  return { change, offset: Math.max(-LIVE_ROWS, Math.min(LIVE_ROWS, change)) };
 }
