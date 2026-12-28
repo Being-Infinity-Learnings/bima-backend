@@ -180,6 +180,11 @@ async function updateQuiz(id, data) {
     error.statusCode = 400;
     throw error;
   }
+  
+   const coverImageUrl = await resolveCoverImageUrl(data);
+    if (coverImageUrl !== undefined) {
+    updateData.coverImageUrl = coverImageUrl;
+  }
 
   const updated = await prisma.quiz.update({
     where: { id },
