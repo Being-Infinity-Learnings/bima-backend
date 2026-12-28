@@ -312,6 +312,7 @@ router.get("/my/history", auth, controller.getMyHistory);
  *                     title: { type: string }
  *                     completedAt: { type: string, format: date-time, nullable: true }
  *                     totalParticipants: { type: integer }
+ *                     coinRewardsEnabled: { type: boolean }
  *                     podium:
  *                       type: array
  *                       maxItems: 3
@@ -333,6 +334,7 @@ router.get("/my/history", auth, controller.getMyHistory);
  *         fullName: { type: string }
  *         avatar: { type: string }
  *         totalScore: { type: integer }
+ *         coinsEarned: { type: integer, description: Included when quiz rewards are enabled }
  */
 router.get("/my/:quizId/leaderboard", auth, require("./viewer.service").myLeaderboard);
 

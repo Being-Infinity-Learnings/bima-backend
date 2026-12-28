@@ -58,7 +58,7 @@ async function loadQuiz(id, participantId) {
     select: {
       id: true, title: true, status: true, scheduledStartTime: true, completedAt: true,
       // Authenticate each request without transferring the full standings on cache hits.
-      defaultTimer: true, viewer: { select: { token: true } },
+      defaultTimer: true, coinRewardsEnabled: true, viewer: { select: { token: true } },
     },
   });
   if (quiz && !quiz.viewer) quiz.viewer = await importLegacy(quiz);
@@ -79,13 +79,34 @@ async function readCachedStandings(id) {
   return parseStandings(await redis.get(keys(id).screen).catch(() => null));
 }
 
+// Old archives predate the coin column. Match actual quiz payments using
+// the same per-quiz player key as the public rows, without exposing balances.
+async function addQuizRewards(id, standings) {
+  const payments = await prisma.coinTransaction.findMany({
+    where: { type: "QUIZ_REWARD", referenceType: "QUIZ", referenceId: id },
+    select: { userId: true, amount: true },
+  });
+  const amounts = new Map(payments.map(({ userId, amount }) => [
+    viewerPlayer(id, { userId }).avatar, amount,
+  ]));
+  return {
+    ...standings, coinRewardsEnabled: true,
+    leaderboard: standings.leaderboard.map(row => ({
+      ...row, coinsEarned: amounts.get(row.avatar) ?? 0,
+    })),
+  };
+}
+
+function needsRewards(quiz, standings) {
+  return quiz.coinRewardsEnabled && (!standings.coinRewardsEnabled ||
+    standings.leaderboard.some(row => !Number.isInteger(row.coinsEarned)));
+}
+
 async function completedSlide(quiz) {
   const { id, completedAt } = quiz;
   const inWindow = completedAt && completedAt.getTime() + STANDINGS_CACHE_MS > Date.now();
-  if (inWindow) {
-    const cached = await readCachedStandings(id);
-    if (cached) return cached;
-  }
+  const cached = inWindow ? await readCachedStandings(id) : null;
+  if (cached && !needsRewards(quiz, cached)) return cached;
 
   const saved = await prisma.quizViewer.findUnique({
     where: { quizId: id }, select: { standings: true },
@@ -93,8 +114,11 @@ async function completedSlide(quiz) {
   let standings = saved?.standings;
   if (!standings) {
     // Older quizzes may only have a legacy slide or bonus-inclusive submissions.
-    const retained = inWindow ? null : await readCachedStandings(id);
+    const retained = inWindow ? cached : await readCachedStandings(id);
     standings = retained ?? await reconstructStandings(quiz);
+  }
+  if (needsRewards(quiz, standings)) standings = await addQuizRewards(id, standings);
+  if (standings !== saved?.standings) {
     await prisma.quizViewer.upsert({
       where: { quizId: id }, create: { quizId: id, standings }, update: { standings },
     });
@@ -149,6 +173,7 @@ async function myLeaderboard(req, res) {
   res.set("Cache-Control", "private, no-store");
   res.json({ data: {
     quizId: quiz.id, title: quiz.title, completedAt: quiz.completedAt,
+    coinRewardsEnabled: quiz.coinRewardsEnabled === true,
     totalParticipants, podium: leaderboard.slice(0, 3), leaderboard,
   } });
 }

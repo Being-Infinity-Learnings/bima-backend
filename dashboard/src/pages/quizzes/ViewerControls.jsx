@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MonitorPlay, Copy } from "lucide-react";
+import { ChevronDown, Copy, ExternalLink, Globe, Lock, MonitorPlay } from "lucide-react";
 import { Button, toast } from "../../components/ui/index.jsx";
 import { request } from "../../services/api.service.js";
 import "./Viewer.css";
@@ -42,27 +42,45 @@ export default function ViewerControls({ id, completed }) {
     }
   }
 
+  const AccessIcon = token ? Globe : Lock;
+  const access = busy ? "Checking…" : failed ? "Access unknown"
+    : token ? "Anyone with the link" : "Admins only";
+  const sharedContent = completed
+    ? "the podium, player names and final scores"
+    : "live questions, player names and the leaderboard";
+
   return (
-    <section className="viewer-controls">
-      <strong><MonitorPlay size={18} /> Live quiz viewer</strong>
-      {failed ? (
-        <Button size="sm" onClick={() => update("GET")} disabled={busy}>Reload link settings</Button>
-      ) : busy ? "Loading link…" : (
-        <>
-          <p>{completed ? "Final standings" : "Live quiz and final standings"} · No automatic expiry</p>
-          <p>{token
-            ? completed
-              ? "Anyone with this link can see all player names, ranks and scores until you revoke it."
-              : "Anyone with this link can see live questions, player names and final standings until you revoke it."
-            : completed ? "Only signed-in admins can watch." : "Only signed-in admins can watch. A public link shares lobby names and live questions outside assigned groups."}</p>
-          <input readOnly aria-label="Viewer URL" value={url} onFocus={e => e.target.select()} />
-          <Button size="sm" variant="ghost" onClick={copy}><Copy size={14} /> Copy link</Button>
-          <a href={url} target="_blank" rel="noopener noreferrer">Open viewer ↗</a>
-          <Button variant={token ? "danger" : "secondary"} size="sm" onClick={() => update(token ? "DELETE" : "POST")}>
-            {token ? "Revoke public link" : "Create public link"}
-          </Button>
-        </>
-      )}
-    </section>
+    <details className="viewer-controls">
+      <summary>
+        <MonitorPlay size={19} aria-hidden="true" />
+        <strong>Quiz Viewer &amp; Leaderboard</strong>
+        <span className={token && !busy && !failed ? "viewer-access shared" : "viewer-access"}>
+          {!busy && !failed && <AccessIcon size={13} aria-hidden="true" />}
+          {access}
+        </span>
+        <ChevronDown className="viewer-chevron" size={17} aria-hidden="true" />
+      </summary>
+      <div className="viewer-settings">
+        {busy ? <p role="status">Loading link…</p> : failed ? (
+          <Button size="sm" onClick={() => update("GET")}>Reload link settings</Button>
+        ) : (
+          <>
+            <p>{token
+              ? `Anyone with this link can see ${sharedContent} until you revoke it.`
+              : `A public link would share ${sharedContent} with anyone who has it.`}</p>
+            <div className="viewer-url">
+              <input readOnly aria-label="Viewer URL" value={url} onFocus={e => e.target.select()} />
+              <Button size="sm" variant="ghost" onClick={copy}><Copy size={14} /> Copy link</Button>
+            </div>
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              {completed ? "Open leaderboard" : "Open viewer"} <ExternalLink size={14} aria-hidden="true" />
+            </a>
+            <Button variant={token ? "danger" : "secondary"} size="sm" onClick={() => update(token ? "DELETE" : "POST")}>
+              {token ? "Revoke public link" : "Create public link"}
+            </Button>
+          </>
+        )}
+      </div>
+    </details>
   );
 }

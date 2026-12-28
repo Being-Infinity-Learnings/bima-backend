@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clockSample, nextTick, nextSlide, screenMode, rankMovement } from "./viewerTiming.js";
+import { clockSample, nextTick, nextSlide, canExportStandings, screenMode, rankMovement } from "./viewerTiming.js";
 
 const question = {
   number: 1, phase: "QUESTION", serverTime: 10000,
@@ -32,6 +32,19 @@ test("the podium opens with scores alone after the last question", () => {
   }
   assert.equal(screenMode({ ...last, phase: "QUESTION" }), "question");
   assert.equal(screenMode({ ...last, phase: "LEADERBOARD", number: 3 }), "scoring");
+});
+
+test("exports wait for all coin awards and accept zero as a final award", () => {
+  const pending = { ...scored, phase: "RESULTS", coinRewardsEnabled: true,
+    leaderboard: [{ rank: 1, totalScore: 900, coinsEarned: 20 }, { rank: 2, totalScore: 0, coinsEarned: null }] };
+  assert.equal(screenMode(pending), "standings");
+  assert.equal(canExportStandings(pending), false);
+  assert.equal(canExportStandings({ ...pending, coinRewardsEnabled: false }), true);
+  assert.equal(canExportStandings({ ...pending, leaderboard: [] }), false);
+  const ready = { ...pending, leaderboard: [pending.leaderboard[0], { ...pending.leaderboard[1], coinsEarned: 0 }] };
+  assert.equal(canExportStandings(ready), true);
+  assert.equal(canExportStandings({ ...ready, phase: "COMPLETED" }), true);
+  assert.equal(canExportStandings({ ...ready, phase: "LEADERBOARD" }), false);
 });
 
 test("timer uses server time, stays stable and waits for server confirmation", () => {

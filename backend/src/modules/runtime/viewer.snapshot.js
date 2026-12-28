@@ -70,6 +70,8 @@ function viewerSnapshot(state) {
     snapshot.durationMs = Date.parse(state.phaseEndsAt) - Date.parse(state.phaseStartedAt);
   }
   const standings = ["LEADERBOARD", "RESULTS", "COMPLETED"].includes(phase);
+  const final = phase === "RESULTS" || phase === "COMPLETED";
+  if (final) snapshot.coinRewardsEnabled = quiz.coinRewardsEnabled === true;
   if (standings && state.viewerBoard) {
     const scores = viewerScores(state);
     snapshot.leaderboard = state.viewerBoard.map(row => {
@@ -79,6 +81,8 @@ function viewerSnapshot(state) {
         rank: result.rank,
         previousRank: row.previousRank,
         totalScore: result.totalScore,
+        // The last answer reveal can precede the reward transaction.
+        ...(snapshot.coinRewardsEnabled && { coinsEarned: result.coinsEarned ?? null }),
       };
     }).sort((a, b) => a.rank - b.rank);
     snapshot.totalParticipants = state.viewerBoard.length;

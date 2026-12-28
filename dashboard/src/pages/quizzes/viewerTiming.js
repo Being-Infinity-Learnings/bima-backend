@@ -34,6 +34,13 @@ export function isFinalSlide(slide) {
     (slide?.phase === "LEADERBOARD" && slide.number > 0 && slide.number === slide.totalQuestions);
 }
 
+// The podium can appear before the reward transaction finishes.
+export function canExportStandings({ phase, leaderboard, coinRewardsEnabled }) {
+  return (phase === "RESULTS" || phase === "COMPLETED") &&
+    Array.isArray(leaderboard) && leaderboard.length > 0 &&
+    (!coinRewardsEnabled || leaderboard.every(row => Number.isInteger(row.coinsEarned)));
+}
+
 export function screenMode(slide) {
   if (["LEADERBOARD", "RESULTS", "COMPLETED"].includes(slide.phase)) {
     const scoresReady = Array.isArray(slide.leaderboard) &&

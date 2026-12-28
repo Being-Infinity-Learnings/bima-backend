@@ -15,6 +15,29 @@ const question = {
 };
 const quiz = { visibility: "PUBLIC", id: randomUUID(), title: "Test", scheduledStartTime: new Date(), defaultTimer: 30 };
 
+test("only final standings for reward quizzes expose coins earned, never balances", () => {
+  const state = {
+    quiz: { ...quiz, coinRewardsEnabled: true }, questions: [question],
+    phase: "QUESTION", currentQuestionIndex: 0, finishedQuestionIndex: 0,
+    viewerBoard: [{ userId: "a", rank: 1, totalScore: 850 }, { userId: "b", rank: 2, totalScore: 0 }],
+  };
+  assert.equal(viewerSnapshot(state).leaderboard[0].coinsEarned, null);
+  state.finalResults = {
+    a: { rank: 1, totalScore: 850, coinsEarned: 28, coinBonus: 5, coinBalance: 550 },
+    b: { rank: 2, totalScore: 0, coinsEarned: 0 },
+  };
+  for (const phase of ["RESULTS", "COMPLETED"]) {
+    const final = viewerSnapshot({ ...state, phase });
+    assert.equal(final.coinRewardsEnabled, true);
+    assert.deepEqual(final.leaderboard.map(row => row.coinsEarned), [28, 0]);
+    assert.doesNotMatch(JSON.stringify(final), /coinBalance|coinBonus/);
+    const disabled = viewerSnapshot({ ...state, phase, quiz: { ...quiz, coinRewardsEnabled: false } });
+    assert.equal(disabled.coinRewardsEnabled, false);
+    assert.ok(disabled.leaderboard.every(row => !("coinsEarned" in row)));
+  }
+  assert.equal(viewerSnapshot({ ...state, phase: "LEADERBOARD" }).leaderboard[0].coinsEarned, undefined);
+});
+
 test("incomplete and duplicate rosters cannot be archived as final results", () => {
   const scores = { one: { rank: 1 }, two: { rank: 2 } };
   const first = { userId: "one" };
@@ -56,6 +79,9 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   const lookup = t.mock.method(quizViewer, "findUnique");
   stub("config/prisma", {
     quizViewer,
+    coinTransaction: {
+      findMany: async () => [{ userId: "1", amount: 24 }],
+    },
     user: {
       findUnique: async ({ where: { firebaseUid } }) => firebaseUid === "missing" ? null : {
         id: firebaseUid === "STUDENT" ? "1" : firebaseUid,
@@ -427,4 +453,19 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal(fallback.leaderboard[0].fullName, "Player 1");
   assert.deepEqual(quizViewer.rows.get(quiz.id).standings.leaderboard, fallback.leaderboard);
   assert.equal((await fetchSlide(headers)).status, 404);
+
+  // A cached roster can include players who never submitted an answer.
+  const { completedSlide } = require("../src/modules/quiz/viewer.service");
+  const rewardQuiz = { ...quiz, coinRewardsEnabled: true, completedAt: new Date() };
+  quizViewer.rows.set(quiz.id, { token: replacement });
+  await redis.set(k.screen, JSON.stringify({
+    phase: "COMPLETED", title: quiz.title, totalParticipants: 12, leaderboard: slide.leaderboard,
+  }));
+  const upgraded = await completedSlide(rewardQuiz);
+  assert.deepEqual(upgraded.leaderboard, slide.leaderboard.map(row => ({
+    ...row, coinsEarned: row.fullName === "Player 1" ? 24 : 0,
+  })));
+  assert.equal(quizViewer.rows.get(quiz.id).token, replacement);
+  await redis.del(k.screen);
+  assert.deepEqual(await completedSlide(rewardQuiz), upgraded);
 });
