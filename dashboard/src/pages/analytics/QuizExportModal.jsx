@@ -8,7 +8,7 @@ import "./QuizExportModal.css";
 
 const T = APP_CONFIG.theme;
 
-export default function QuizExportModal({ quiz, participants, onClose }) {
+export default function QuizExportModal({ quiz, participantCount, onClose }) {
   const [includePhone, setIncludePhone] = useState(false);
   const [includeCollege, setIncludeCollege] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -18,11 +18,20 @@ export default function QuizExportModal({ quiz, participants, onClose }) {
     setExporting(true);
     setError("");
     try {
-      let entries = participants;
-      if (includePhone) {
-        const analytics = await analyticsApi.getQuizAnalytics(quiz.id, { includePhone });
-        entries = analytics.leaderboard;
+      // Fetch the full leaderboard on demand, independently of the UI page.
+      // Only request phone numbers if the user enables that optional column.
+      const response = await analyticsApi.getQuizAnalytics(quiz.id, {
+        section: "all",
+        includePhone,
+      });
+      const entries = response?.data?.leaderboard;
+      if (!Array.isArray(entries)) {
+        throw new Error("Invalid participant export response.");
       }
+      if (entries.length !== response.data.summary?.participantCount) {
+        throw new Error("The complete participant list could not be loaded.");
+      }
+
       const columns = [
         ["Rank", "rank"],
         ["Name", "fullName"],
@@ -74,8 +83,8 @@ export default function QuizExportModal({ quiz, participants, onClose }) {
           <div>
             <strong>{quiz.title}</strong>
             <div className="quiz-export__meta">
-              {participants.length.toLocaleString()}{" "}
-              {participants.length === 1 ? "participant" : "participants"} · Excel (.xlsx)
+              {participantCount.toLocaleString()}{" "}
+              {participantCount === 1 ? "participant" : "participants"} · Excel (.xlsx)
             </div>
           </div>
         </div>

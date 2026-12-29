@@ -862,13 +862,13 @@ function ParticipantTrailModal({ open, onClose, participant, questions }) {
           },
           ...(participant.coinsEarned > 0
             ? [
-                {
-                  label: "BI Coins",
-                  value: participant.coinsEarned,
-                  color: "#f59e0b",
-                  icon: true,
-                },
-              ]
+              {
+                label: "BI Coins",
+                value: participant.coinsEarned,
+                color: "#f59e0b",
+                icon: true,
+              },
+            ]
             : []),
         ].map((item) => (
           <div key={item.label}>
@@ -1143,7 +1143,35 @@ function QuizDetailView({ quizId, onBack }) {
   const [error, setError] = useState(null);
   const [tab, setTab] = useState("leaderboard");
 
+  const [leaderboardPage, setLeaderboardPage] = useState(1);
+  const [leaderboardPageSize, setLeaderboardPageSize] = useState(10);
+
+  const [leaderboardPagination, setLeaderboardPagination] = useState({
+    currentPage: 1,
+    pageSize: 10,
+    totalRecords: 0,
+    totalPages: 0,
+  });
+
+  const [questionPage, setQuestionPage] = useState(1);
+  const [questionPageSize, setQuestionPageSize] = useState(10);
+  const [questions, setQuestions] = useState([]);
+  const [questionsLoading, setQuestionsLoading] = useState(true);
+  const [questionsError, setQuestionsError] = useState(null);
+
+  const [questionPagination, setQuestionPagination] = useState({
+    currentPage: 1,
+    pageSize: 10,
+    totalRecords: 0,
+    totalPages: 0,
+  });
+
+  const [exportOpen, setExportOpen] = useState(false);
+
+  // The leaderboard response contains only leaderboard data.
+  // Keep question data in its own state to avoid overwriting either section.
   useEffect(() => {
+    let active = true;
     setLoading(true);
     setError(null);
 
@@ -1154,9 +1182,14 @@ function QuizDetailView({ quizId, onBack }) {
         limit: leaderboardPageSize,
       })
       .then((response) => {
-        setData(response.data);
+        if (!active) return;
+        const result = response.data;
+        if (!result?.quiz || !result?.summary) {
+          throw new Error("Invalid leaderboard analytics response");
+        }
+        setData(result);
         setLeaderboardPagination(
-          response.data?.pagination ?? {
+          result.pagination ?? {
             currentPage: leaderboardPage,
             pageSize: leaderboardPageSize,
             totalRecords: 0,
@@ -1164,11 +1197,24 @@ function QuizDetailView({ quizId, onBack }) {
           },
         );
       })
-      .catch((e) => setError(e.message || "Failed to load analytics"))
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (active) setError(e.message || "Failed to load analytics");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    // Ignore stale responses after a page change or component unmount.
+    return () => {
+      active = false;
+    };
   }, [quizId, leaderboardPage, leaderboardPageSize]);
 
   useEffect(() => {
+    let active = true;
+    setQuestionsLoading(true);
+    setQuestionsError(null);
+
     analyticsApi
       .getQuizAnalytics(quizId, {
         section: "questions",
@@ -1176,17 +1222,14 @@ function QuizDetailView({ quizId, onBack }) {
         limit: questionPageSize,
       })
       .then((response) => {
-        setData((prev) =>
-          prev
-            ? {
-              ...prev,
-              questions: response.data?.questions ?? [],
-            }
-            : prev,
-        );
-
+        if (!active) return;
+        const result = response.data;
+        if (!Array.isArray(result?.questions)) {
+          throw new Error("Invalid question analytics response");
+        }
+        setQuestions(result.questions);
         setQuestionPagination(
-          response.data?.pagination ?? {
+          result.pagination ?? {
             currentPage: questionPage,
             pageSize: questionPageSize,
             totalRecords: 0,
@@ -1194,12 +1237,19 @@ function QuizDetailView({ quizId, onBack }) {
           },
         );
       })
-      .catch((e) =>
-        console.error("Failed to load quiz questions:", e),
-      );
+      .catch((e) => {
+        if (active) setQuestionsError(e.message || "Failed to load quiz questions");
+      })
+      .finally(() => {
+        if (active) setQuestionsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [quizId, questionPage, questionPageSize]);
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div
         style={{
@@ -1217,13 +1267,13 @@ function QuizDetailView({ quizId, onBack }) {
     );
   }
 
-  if (error) {
+  if (!data) {
     return (
       <div style={{ padding: 24 }}>
         <EmptyState
           icon={<AlertTriangle size={32} color={T.danger.dot} />}
           title="Failed to load"
-          subtitle={error}
+          subtitle={error || "No analytics data available."}
         />
         <div style={{ textAlign: "center", marginTop: 20 }}>
           <Button variant="ghost" onClick={onBack}>
@@ -1235,11 +1285,11 @@ function QuizDetailView({ quizId, onBack }) {
     );
   }
 
-  const { quiz, summary, questions, participantTrail } = data;
+  const { quiz, summary, participantTrail = [], trailQuestions = [] } = data;
 
   const tabs = [
-    { id: "leaderboard", label: `Leaderboard (${participantTrail.length})` },
-    { id: "questions", label: `Questions (${questions.length})` },
+    { id: "leaderboard", label: `Leaderboard (${summary.participantCount})` },
+    { id: "questions", label: `Questions (${summary.totalQuestions})` },
   ];
 
   return (
@@ -1317,7 +1367,7 @@ function QuizDetailView({ quizId, onBack }) {
             <Button
               size="sm"
               onClick={() => setExportOpen(true)}
-              disabled={leaderboard.length === 0}
+              disabled={summary.participantCount === 0}
               style={{ flexShrink: 0 }}
             >
               <Download size={14} />
@@ -1330,7 +1380,7 @@ function QuizDetailView({ quizId, onBack }) {
       {exportOpen && (
         <QuizExportModal
           quiz={quiz}
-          participants={leaderboard}
+          participantCount={summary.participantCount}
           onClose={() => setExportOpen(false)}
         />
       )}
@@ -1400,12 +1450,22 @@ function QuizDetailView({ quizId, onBack }) {
               sub="Ranked by total score, then fastest total response time. Search or view a participant's full answer trail."
             />
 
-            {participantTrail.length === 0 ? (
+            {loading ? (
+              <div style={{ padding: 24, color: T.textMuted }}>
+                <Spinner size={18} /> Loading participants…
+              </div>
+            ) : error ? (
+              <EmptyState
+                icon={<AlertTriangle size={24} color={T.danger.dot} />}
+                title="Failed to load participants"
+                subtitle={error}
+              />
+            ) : participantTrail.length === 0 ? (
               <EmptyState subtitle="No submissions recorded for this quiz" />
             ) : (
               <LeaderboardTable
                 entries={participantTrail}
-                questions={questions}
+                questions={trailQuestions}
               />
             )}
           </Card>
@@ -1435,7 +1495,17 @@ function QuizDetailView({ quizId, onBack }) {
               title="Question Breakdown"
               sub="Click a question to see the answer distribution"
             />
-            {questions.length === 0 ? (
+            {questionsLoading ? (
+              <div style={{ padding: 24, color: T.textMuted }}>
+                <Spinner size={18} /> Loading questions…
+              </div>
+            ) : questionsError ? (
+              <EmptyState
+                icon={<AlertTriangle size={24} color={T.danger.dot} />}
+                title="Failed to load questions"
+                subtitle={questionsError}
+              />
+            ) : questions.length === 0 ? (
               <EmptyState subtitle="No questions found" />
             ) : (
               <QuestionBreakdown questions={questions} />
@@ -1469,6 +1539,7 @@ export default function AnalyticsPage() {
     completedQuizzes: 0,
     totalParticipants: 0,
     totalSubmissions: 0,
+    coinsMinted: 0,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -1496,6 +1567,7 @@ export default function AnalyticsPage() {
             completedQuizzes: 0,
             totalParticipants: 0,
             totalSubmissions: 0,
+            coinsMinted: 0,
           },
         );
         setQuizPagination(
@@ -1519,6 +1591,7 @@ export default function AnalyticsPage() {
     return (
       <div style={{ padding: "40px 48px", maxWidth: 1100 }}>
         <QuizDetailView
+          key={selectedQuizId}
           quizId={selectedQuizId}
           onBack={() => setSelectedQuizId(null)}
         />
@@ -1594,7 +1667,7 @@ export default function AnalyticsPage() {
           <StatCard
             icon={() => <BICoin size={14} />}
             label="BI Coins Awarded"
-            value={quizzes.reduce((s, q) => s + (q.coinsMinted ?? 0), 0)}
+            value={globalStats.coinsMinted ?? 0}
             accent="#f59e0b"
           />
         </div>
