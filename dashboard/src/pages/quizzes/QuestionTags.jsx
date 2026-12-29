@@ -60,18 +60,88 @@ export function Tags({ tags, onOpenQuestion }) {
 }
 
 function TagChoices({ tags, ids, onChange }) {
+  const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [hasOverflow, setHasOverflow] = useState(false);
+  const listRef = useRef(null);
+
+  const query = search.trim().toLowerCase();
+  const filtered = query
+    ? tags.filter((t) => t.name.toLowerCase().includes(query))
+    : tags;
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || expanded || query) return;
+    setHasOverflow(el.scrollHeight > el.clientHeight + 2);
+  }, [filtered.length, expanded, query]);
+
   return (
-    <div className="tag-row tag-scroll">
-      {tags.map(({ id, name }) => {
-        const selected = ids.includes(id);
-        return (
-          <button key={id} type="button" className="tag-pill" aria-pressed={selected}
-            onClick={() => onChange(selected ? ids.filter(item => item !== id) : [...ids, id])}>
-            <Check size={14} strokeWidth={3} aria-hidden="true" />
-            <span>{name}</span>
+    <div className="tag-stack tag-choices">
+      <div className="tag-choices-search">
+        <Search size={14} aria-hidden="true" />
+        <input
+          type="search"
+          placeholder="Search tags…"
+          aria-label="Search tags"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {search && (
+          <button
+            type="button"
+            className="tag-search-clear"
+            aria-label="Clear tag search"
+            onClick={() => setSearch("")}
+          >
+            <X size={13} />
           </button>
-        );
-      })}
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <span className="tag-note">No matching tags.</span>
+      ) : (
+        <>
+          <div
+            ref={listRef}
+            className="tag-row tag-choices-list"
+            data-expanded={expanded || Boolean(query)}
+          >
+            {filtered.map(({ id, name }) => {
+              const selected = ids.includes(id);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="tag-pill"
+                  aria-pressed={selected}
+                  onClick={() =>
+                    onChange(
+                      selected
+                        ? ids.filter((item) => item !== id)
+                        : [...ids, id],
+                    )
+                  }
+                >
+                  <Check size={14} strokeWidth={3} aria-hidden="true" />
+                  <span>{name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {!query && hasOverflow && (
+            <button
+              type="button"
+              className="tag-link tag-expand-btn"
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              {expanded ? "Show less" : "Show more"}
+            </button>
+          )}
+        </>
+      )}
     </div>
   );
 }
