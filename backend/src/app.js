@@ -131,15 +131,20 @@ const options = {
         },
         RegisterProfileRequest: {
           type: "object",
-          required: ["fullName", "gender", "collegeName", "rollNumber"],
+          required: ["fullName", "gender"],
           properties: {
             fullName: { type: "string", minLength: 2, example: "Gourav Kumar" },
             gender: { type: "string", example: "Male" },
             collegeName: {
               type: "string",
+              nullable: true,
               example: "ABC Institute of Technology",
             },
-            rollNumber: { type: "string", example: "BIMA-2026-001" },
+            rollNumber: {
+              type: "string",
+              nullable: true,
+              example: "BIMA-2026-001",
+            },
           },
         },
         UpdateProfileRequest: {
@@ -149,9 +154,14 @@ const options = {
             gender: { type: "string", example: "Male" },
             collegeName: {
               type: "string",
+              nullable: true,
               example: "ABC Institute of Technology",
             },
-            rollNumber: { type: "string", example: "BIMA-2026-001" },
+            rollNumber: {
+              type: "string",
+              nullable: true,
+              example: "BIMA-2026-001",
+            },
           },
         },
         UserResponse: {
@@ -375,10 +385,12 @@ const options = {
         },
         BulkAssignResponse: {
           type: "object",
+          required: ["success", "data"],
           properties: {
             success: { type: "boolean", example: true },
             data: {
               type: "object",
+              required: ["added", "skipped", "notFound"],
               properties: {
                 added: {
                   type: "integer",
@@ -394,6 +406,35 @@ const options = {
                   type: "integer",
                   description: "Number of supplied IDs / identifiers not found",
                   example: 1,
+                },
+              },
+            },
+          },
+        },
+        BulkAssignRowsResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: {
+              type: "object",
+              required: ["added", "skipped", "duplicate", "failed", "results"],
+              properties: {
+                added: { type: "integer", description: "New group memberships" },
+                skipped: { type: "integer", description: "Users already in the group" },
+                duplicate: { type: "integer", description: "Additional rows for a user already resolved in this upload" },
+                failed: { type: "integer", description: "Rows that could not be assigned" },
+                results: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    required: ["rowNumber", "status"],
+                    properties: {
+                      rowNumber: { type: "integer", example: 2 },
+                      status: { type: "string", enum: ["added", "skipped", "duplicate", "failed"] },
+                      reason: { type: "string", description: "Present for failed rows" },
+                    },
+                  },
                 },
               },
             },
@@ -576,6 +617,13 @@ const options = {
         Question: {
           type: "object",
           properties: {
+            tags: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { id: { type: "string" }, name: { type: "string" } },
+              },
+            },
             id: {
               type: "string",
               format: "uuid",
@@ -641,6 +689,7 @@ const options = {
           type: "object",
           required: ["questionText", "questionType", "options"],
           properties: {
+            tagIds: { type: "array", items: { type: "string" }, description: "Existing question tag IDs. Send [] to clear." },
             questionText: {
               type: "string",
               example: "What is the capital of France?",
@@ -675,6 +724,7 @@ const options = {
           type: "object",
           description: "All fields are optional; supply only those to change.",
           properties: {
+            tagIds: { type: "array", items: { type: "string" }, description: "Existing question tag IDs. Send [] to clear." },
             questionText: {
               type: "string",
               example: "What is the capital of Germany?",
@@ -1051,6 +1101,47 @@ const options = {
             },
           },
         },
+
+        // ─── Store ─────────────────────────────────────────────────────────
+        StoreItemUser: {
+          type: "object",
+          description:
+            "Store item as seen by authenticated users (no internal fields).",
+          properties: {
+            id: {
+              type: "string",
+              format: "uuid",
+              example: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            },
+            name: { type: "string", example: "Premium Notebook" },
+            description: {
+              type: "string",
+              nullable: true,
+              example: "A premium spiral-bound notebook",
+            },
+            imageUrl: {
+              type: "string",
+              nullable: true,
+              example: "https://cdn.example.com/store/notebook.png",
+            },
+            coinCost: {
+              type: "integer",
+              description: "BI Coins required to redeem this item",
+              example: 100,
+            },
+            stock: {
+              type: "integer",
+              description:
+                "Available quantity; 0 means out of stock but still visible",
+              example: 25,
+            },
+            createdAt: {
+              type: "string",
+              format: "date-time",
+              example: "2026-10-15T08:00:00.000Z",
+            },
+          },
+        },
       },
     },
   },
@@ -1078,6 +1169,8 @@ const quizCompositionRoutes = require("./modules/quiz-composition/quiz-compositi
 const runtimeRoutes = require("./modules/runtime/runtime.routes");
 
 const analyticsRoutes = require("./modules/analytics/analytics.routes");
+
+const storeRoutes = require("./modules/store/store.routes");
 
 const app = express();
 
@@ -1110,5 +1203,7 @@ app.use("/quiz-composition", quizCompositionRoutes);
 app.use("/runtime", runtimeRoutes);
 
 app.use("/analytics", analyticsRoutes);
+
+app.use("/store", storeRoutes);
 
 module.exports = app;

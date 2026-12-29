@@ -104,6 +104,10 @@ async function getCompletedQuizzes(page = 1, limit = 10, search = "") {
       q.submissions.length > 0
         ? Math.round(totalScore / q.submissions.length)
         : 0;
+    const coinData = coinsByQuiz.get(q.id) ?? {
+      totalCoins: 0,
+      rewardedCount: 0,
+    };
 
     return {
       id: q.id,
@@ -117,6 +121,8 @@ async function getCompletedQuizzes(page = 1, limit = 10, search = "") {
       participantCount: uniqueParticipants,
       avgScore,
       totalSubmissions: q.submissions.length,
+      coinsMinted: coinData.totalCoins,
+      coinsRewardedCount: coinData.rewardedCount,
     };
   });
 
@@ -178,7 +184,7 @@ async function getQuizAnalytics(
           id: true,
           fullName: true,
           email: true,
-          phone: true,
+          phone: includePhone,
           rollNumber: true,
           collegeName: true,
         },
@@ -207,12 +213,30 @@ async function getQuizAnalytics(
 
   const uniqueParticipants = Object.values(participantMap);
 
+  // 3b. Fetch coin transactions for this quiz
+  const coinTxns = await prisma.coinTransaction.findMany({
+    where: {
+      type: "QUIZ_REWARD",
+      referenceType: "QUIZ",
+      referenceId: quizId,
+    },
+    select: { userId: true, amount: true },
+  });
+
+  const coinsByUser = new Map();
+  let totalCoinsMinted = 0;
+  for (const txn of coinTxns) {
+    coinsByUser.set(txn.userId, txn.amount);
+    totalCoinsMinted += txn.amount;
+  }
+
   // 4. Build leaderboard: sort by totalScore desc, then totalElapsedMs asc
   const leaderboard = uniqueParticipants
     .map((p) => ({
       userId: p.user.id,
       fullName: p.user.fullName,
       email: p.user.email,
+      ...(includePhone ? { phone: p.user.phone } : {}),
       rollNumber: p.user.rollNumber,
       collegeName: p.user.collegeName,
       totalScore: p.totalScore,
@@ -225,7 +249,11 @@ async function getQuizAnalytics(
         ? b.totalScore - a.totalScore
         : a.totalElapsedMs - b.totalElapsedMs,
     )
-    .map((p, i) => ({ ...p, rank: i + 1 }));
+    .map((p, i) => ({
+      ...p,
+      rank: i + 1,
+      coinsEarned: coinsByUser.get(p.userId) ?? 0,
+    }));
 
   // 5. Build per-question breakdown
   const questions = quiz.quizQuestions.map(({ question, orderIndex }) => {
@@ -306,6 +334,7 @@ async function getQuizAnalytics(
       totalElapsedMs: p.totalElapsedMs,
       correctCount: p.correctCount,
       answeredCount: p.answeredCount,
+      coinsEarned: coinsByUser.get(p.userId) ?? 0,
       trail,
     };
   });
@@ -350,6 +379,9 @@ async function getQuizAnalytics(
       actualStartTime: quiz.actualStartTime,
       completedAt: quiz.completedAt,
       defaultTimer: quiz.defaultTimer,
+      coinRewardsEnabled: quiz.coinRewardsEnabled,
+      coinRewardMin: quiz.coinRewardMin,
+      coinRewardMax: quiz.coinRewardMax,
     },
 
     summary: {
@@ -365,6 +397,8 @@ async function getQuizAnalytics(
           )
           : 0,
       topScore: leaderboard[0]?.totalScore ?? 0,
+      coinsMinted: totalCoinsMinted,
+      coinsRewardedCount: coinTxns.length,
     },
 
     leaderboard:

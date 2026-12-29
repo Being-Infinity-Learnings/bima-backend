@@ -102,8 +102,8 @@ export const groupsApi = {
   removeUser: (gId, uId) => request("DELETE", `/groups/${gId}/users/${uId}`),
   bulkAssignUsers: (gId, userIds) =>
     request("POST", `/groups/${gId}/bulk-assign`, { userIds }),
-  bulkAssignByFile: (gId, identifiers) =>
-    request("POST", `/groups/${gId}/bulk-assign-by-file`, { identifiers }),
+  bulkAssignByFile: (gId, rows) =>
+    request("POST", `/groups/${gId}/bulk-assign-by-file`, { rows }),
 };
 
 export const notificationsApi = {
@@ -138,9 +138,14 @@ export const quizApi = {
 // ── Question Bank API ───────────────────────────────────────────────────────
 // customTimer is optional (null = use quiz defaultTimer during playback)
 export const questionApi = {
+  tags: () => request("GET", "/question/tags"),
+  saveTag: (id, name) => id
+    ? request("PATCH", `/question/tags/${id}`, { name })
+    : request("POST", "/question/tags", { name }),
+  deleteTag: (id) => request("DELETE", `/question/tags/${id}`),
   getAll: () => request("GET", "/question"),
   getById: (id) => request("GET", `/question/${id}`),
-  // body: { questionText, questionType, options[], customTimer? }
+  // body: { questionText, questionType, options[], tagIds?, customTimer? }
   create: (body) => request("POST", "/question", body),
   bulkCreate: (questions) => request("POST", "/question/bulk", { questions }),
   update: (id, body) => request("PATCH", `/question/${id}`, body),
@@ -207,6 +212,11 @@ export const analyticsApi = {
 
 // ── Quiz Composition API ────────────────────────────────────────────────────
 export const quizCompositionApi = {
+  replaceQuestions: (quizId, questionIds, originalIds) =>
+    request("PUT", `/quiz-composition/${quizId}/questions`, {
+      questionIds,
+      originalIds,
+    }),
   getQuestions: (quizId) =>
     request("GET", `/quiz-composition/${quizId}/questions`),
   addQuestions: (quizId, questionIds) =>
@@ -218,3 +228,19 @@ export const quizCompositionApi = {
       questionIds,
     }),
 };
+
+// Shared screens send only their capability, never a signed-in user's token.
+export async function readViewer(id, token, signal) {
+  const shared = token !== null;
+  const headers = shared
+    ? { "X-Viewer-Token": token }
+    : { Authorization: `Bearer ${await getToken()}` };
+  const sentAt = Date.now();
+  const res = await fetch(`${BASE}/quiz/${encodeURIComponent(id)}/viewer${shared ? "/public" : ""}`, {
+    headers, signal, cache: "no-store", referrerPolicy: "no-referrer",
+  });
+  const headersAt = Date.now();
+  if (!res.ok) throw createApiError(res.status, {});
+  const { data } = await res.json();
+  return { ...data, sentAt, headersAt };
+}

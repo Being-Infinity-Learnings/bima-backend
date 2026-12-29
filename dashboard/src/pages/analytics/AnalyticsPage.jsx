@@ -13,6 +13,8 @@ import {
 } from "../../components/ui/index.jsx";
 import { analyticsApi } from "../../services/api.service.js";
 import APP_CONFIG from "../../config/app.config.js";
+import biCoinIcon from "../../config/assets/bi-coin.webp";
+import QuizExportModal from "./QuizExportModal.jsx";
 import {
   BarChart2,
   Users,
@@ -32,9 +34,27 @@ import {
   AlertTriangle,
   BookOpen,
   RefreshCw,
+  Download,
 } from "lucide-react";
 
 const T = APP_CONFIG.theme;
+
+function BICoin({ size = 16, style }) {
+  return (
+    <img
+      src={biCoinIcon}
+      alt="BI Coin"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: "50%",
+        verticalAlign: "middle",
+        flexShrink: 0,
+        ...style,
+      }}
+    />
+  );
+}
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -44,6 +64,16 @@ function fmtDate(iso) {
     dateStyle: "medium",
     timeStyle: "short",
   });
+}
+
+function fmtDateOnly(iso) {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleDateString("en-IN", { dateStyle: "medium" });
+}
+
+function fmtTimeOnly(iso) {
+  if (!iso) return "";
+  return "at " + new Date(iso).toLocaleTimeString("en-IN", { timeStyle: "short" });
 }
 
 function fmtMs(ms) {
@@ -381,6 +411,7 @@ function LeaderboardTable({ entries, questions }) {
                   "Participant",
                   "College / Roll",
                   "Score",
+                  "BI Coins",
                   "Correct",
                   "Avg Time",
                   "",
@@ -473,6 +504,25 @@ function LeaderboardTable({ entries, questions }) {
                     >
                       {e.totalScore}
                     </span>
+                  </td>
+                  <td style={{ padding: "14px 16px" }}>
+                    {e.coinsEarned > 0 ? (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          fontWeight: 700,
+                          fontSize: 14,
+                          color: "#f59e0b",
+                        }}
+                      >
+                        <BICoin size={16} />
+                        {e.coinsEarned}
+                      </span>
+                    ) : (
+                      <span style={{ color: T.textMuted, fontSize: 13 }}>—</span>
+                    )}
                   </td>
                   <td style={{ padding: "14px 16px" }}>
                     <span style={{ color: T.success.text, fontWeight: 600 }}>
@@ -810,6 +860,16 @@ function ParticipantTrailModal({ open, onClose, participant, questions }) {
             value: fmtDuration(participant.totalElapsedMs),
             color: T.textPrimary,
           },
+          ...(participant.coinsEarned > 0
+            ? [
+                {
+                  label: "BI Coins",
+                  value: participant.coinsEarned,
+                  color: "#f59e0b",
+                  icon: true,
+                },
+              ]
+            : []),
         ].map((item) => (
           <div key={item.label}>
             <div
@@ -823,7 +883,17 @@ function ParticipantTrailModal({ open, onClose, participant, questions }) {
             >
               {item.label}
             </div>
-            <div style={{ fontWeight: 700, fontSize: 15, color: item.color }}>
+            <div
+              style={{
+                fontWeight: 700,
+                fontSize: 15,
+                color: item.color,
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+              }}
+            >
+              {item.icon && <BICoin size={16} />}
               {item.value}
             </div>
           </div>
@@ -1072,25 +1142,6 @@ function QuizDetailView({ quizId, onBack }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [tab, setTab] = useState("leaderboard");
-  const [leaderboardPage, setLeaderboardPage] = useState(1);
-  const [leaderboardPageSize, setLeaderboardPageSize] = useState(10);
-
-  const [leaderboardPagination, setLeaderboardPagination] = useState({
-    currentPage: 1,
-    pageSize: 10,
-    totalRecords: 0,
-    totalPages: 0,
-  });
-
-  const [questionPage, setQuestionPage] = useState(1);
-  const [questionPageSize, setQuestionPageSize] = useState(10);
-
-  const [questionPagination, setQuestionPagination] = useState({
-    currentPage: 1,
-    pageSize: 10,
-    totalRecords: 0,
-    totalPages: 0,
-  });
 
   useEffect(() => {
     setLoading(true);
@@ -1184,13 +1235,7 @@ function QuizDetailView({ quizId, onBack }) {
     );
   }
 
-  const {
-    quiz,
-    summary,
-    questions,
-    participantTrail = [],
-    leaderboard = [],
-  } = data;
+  const { quiz, summary, questions, participantTrail } = data;
 
   const tabs = [
     { id: "leaderboard", label: `Leaderboard (${participantTrail.length})` },
@@ -1237,7 +1282,7 @@ function QuizDetailView({ quizId, onBack }) {
           Back
         </button>
         <div style={{ width: 1, height: 32, background: T.cardBorder }} />
-        <div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div
             style={{
               fontSize: 11,
@@ -1249,19 +1294,46 @@ function QuizDetailView({ quizId, onBack }) {
           >
             Analytics
           </div>
-          <h2
+          <div
             style={{
-              margin: 0,
-              fontSize: 20,
-              fontWeight: 800,
-              color: T.textPrimary,
-              letterSpacing: "-0.03em",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
             }}
           >
-            {quiz.title}
-          </h2>
+            <h2
+              style={{
+                margin: 0,
+                fontSize: 20,
+                fontWeight: 800,
+                color: T.textPrimary,
+                letterSpacing: "-0.03em",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {quiz.title}
+            </h2>
+            <Button
+              size="sm"
+              onClick={() => setExportOpen(true)}
+              disabled={leaderboard.length === 0}
+              style={{ flexShrink: 0 }}
+            >
+              <Download size={14} />
+              Export
+            </Button>
+          </div>
         </div>
       </div>
+
+      {exportOpen && (
+        <QuizExportModal
+          quiz={quiz}
+          participants={leaderboard}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
 
       {/* Summary stats */}
       <div
@@ -1300,9 +1372,19 @@ function QuizDetailView({ quizId, onBack }) {
         <StatCard
           icon={Flag}
           label="Completed"
-          value={fmtDate(quiz.completedAt)}
+          value={fmtDateOnly(quiz.completedAt)}
+          sub={fmtTimeOnly(quiz.completedAt)}
           accent={T.success.dot}
         />
+        {quiz.coinRewardsEnabled && (
+          <StatCard
+            icon={() => <BICoin size={14} />}
+            label="BI Coins Awarded"
+            value={summary.coinsMinted}
+            sub={`${summary.coinsRewardedCount} rewarded`}
+            accent="#f59e0b"
+          />
+        )}
       </div>
 
 
@@ -1508,6 +1590,12 @@ export default function AnalyticsPage() {
             label="Total Submissions"
             value={globalStats.totalSubmissions}
             accent={T.info.dot}
+          />
+          <StatCard
+            icon={() => <BICoin size={14} />}
+            label="BI Coins Awarded"
+            value={quizzes.reduce((s, q) => s + (q.coinsMinted ?? 0), 0)}
+            accent="#f59e0b"
           />
         </div>
       )}
