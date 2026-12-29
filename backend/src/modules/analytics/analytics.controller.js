@@ -55,6 +55,7 @@ async function getQuizAnalytics(req, res) {
     const section = req.query.section || "all";
     const page = Number(req.query.page ?? 1);
     const limit = Number(req.query.limit ?? 10);
+    const includePhone = req.query.includePhone === "true";
 
     if (
       !["all", "leaderboard", "questions"].includes(section) ||
@@ -69,10 +70,14 @@ async function getQuizAnalytics(req, res) {
       });
     }
 
+    if (includePhone) {
+      res.set("Cache-Control", "no-store");
+    }
     const data = await analyticsService.getQuizAnalytics(quizId, {
       section,
       page,
       limit: Math.min(limit, 100),
+      includePhone,
     });
     return res.json({ success: true, data });
   } catch (error) {

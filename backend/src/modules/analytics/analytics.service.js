@@ -65,6 +65,31 @@ async function getCompletedQuizzes(page = 1, limit = 10, search = "") {
     totalSubmissions: globalSubmissions.length,
   };
 
+  const quizIds = quizzes.map((q) => q.id);
+
+  const coinAggregates =
+    quizIds.length === 0
+      ? []
+      : await prisma.coinTransaction.groupBy({
+        by: ["referenceId"],
+        where: {
+          type: "QUIZ_REWARD",
+          referenceType: "QUIZ",
+          referenceId: { in: quizIds },
+        },
+        _sum: { amount: true },
+        _count: { id: true },
+      });
+
+  const coinsByQuiz = new Map();
+
+  for (const row of coinAggregates) {
+    coinsByQuiz.set(row.referenceId, {
+      totalCoins: row._sum.amount ?? 0,
+      rewardedCount: row._count.id ?? 0,
+    });
+  }
+
   const data = quizzes.map((q) => {
     const uniqueParticipants = new Set(
       q.submissions.map((s) => s.userId),
@@ -115,7 +140,12 @@ async function getCompletedQuizzes(page = 1, limit = 10, search = "") {
  */
 async function getQuizAnalytics(
   quizId,
-  { section = "all", page = 1, limit = 10 } = {},
+  {
+    section = "all",
+    page = 1,
+    limit = 10,
+    includePhone = false,
+  } = {},
 ) {
   const quiz = await prisma.quiz.findUnique({
     where: { id: quizId },
@@ -295,14 +325,14 @@ async function getQuizAnalytics(
   const endIndex = startIndex + limit;
 
   const paginatedLeaderboard = leaderboard
-  .slice(startIndex, endIndex)
-  .map((participant) => ({
-    ...participant,
-    trail:
-      participantTrail.find(
-        (p) => p.userId === participant.userId,
-      )?.trail ?? [],
-  }));
+    .slice(startIndex, endIndex)
+    .map((participant) => ({
+      ...participant,
+      trail:
+        participantTrail.find(
+          (p) => p.userId === participant.userId,
+        )?.trail ?? [],
+    }));
 
   const paginatedQuestions = questions.slice(
     startIndex,

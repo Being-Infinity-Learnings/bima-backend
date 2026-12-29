@@ -36,7 +36,7 @@ function createApiError(status, payload) {
 }
 
 // Perform a request against the backend API with JSON body support and auth headers.
-async function request(
+export async function request(
   method,
   path,
   body = null,
@@ -181,16 +181,21 @@ export const analyticsApi = {
       { preserveResponse: true },
     );
   },
-
   getQuizAnalytics: (quizId, options = {}) => {
-    const { section = "all", page = 1, limit = 10 } = options;
-
+    const {
+      section = "all",
+      page = 1,
+      limit = 10,
+      includePhone = false,
+    } = options;
     const params = new URLSearchParams({
       section,
       page: String(page),
       limit: String(limit),
     });
-
+    if (includePhone) {
+      params.set("includePhone", "true");
+    }
     return request(
       "GET",
       `/analytics/quizzes/${quizId}?${params.toString()}`,
