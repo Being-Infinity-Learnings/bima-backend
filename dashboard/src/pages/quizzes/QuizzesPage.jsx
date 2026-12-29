@@ -1845,7 +1845,7 @@ function QuestionSummary({ question, onOpenQuestion }) {
   );
 }
 
-function QuestionPicker({ quizId, initialIds, existing = false, onSaved, onClose }) {
+function QuestionPicker({ quizId, initialIds, existing = false, isScheduled = false, onSaved, onClose }) {
   const [filters, setFilters] = useState({});
   const [preview, setPreview] = useState(null);
   const [bankQuestions, setBankQuestions] = useState(null);
@@ -1906,6 +1906,10 @@ function QuestionPicker({ quizId, initialIds, existing = false, onSaved, onClose
     : ids.length > 0;
 
   async function saveSelection() {
+    if (existing && isScheduled && ids.length === 0) {
+      setError("Quiz must contain at least one question.");
+      return;
+    }
     setAddingToQuiz(true);
     setError("");
     try {
@@ -2146,6 +2150,10 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
   }, [open, quiz?.id]);
 
   async function removeQuestion(questionId) {
+    if (status === "SCHEDULED" && quizQuestions.length <= 1) {
+      toast("Quiz must contain at least one question.", "error");
+      return;
+    }
     try {
       await quizCompositionApi.removeQuestion(quiz.id, questionId);
       toast("Removed.", "success");
@@ -2749,6 +2757,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
         <Modal open onClose={() => setShowAddQs(false)} title="Add questions" width={880}>
           <QuestionPicker
             existing
+            isScheduled={status === "SCHEDULED"}
             quizId={quiz.id}
             initialIds={quizQuestions.map((m) => m.questionId ?? m.question.id)}
             onClose={() => setShowAddQs(false)}
