@@ -36,7 +36,7 @@ function createApiError(status, payload) {
 }
 
 // Perform a request against the backend API with JSON body support and auth headers.
-async function request(method, path, body = null) {
+export async function request(method, path, body = null) {
   const token = await getToken();
   const opts = {
     method,
@@ -97,8 +97,8 @@ export const groupsApi = {
   removeUser: (gId, uId) => request("DELETE", `/groups/${gId}/users/${uId}`),
   bulkAssignUsers: (gId, userIds) =>
     request("POST", `/groups/${gId}/bulk-assign`, { userIds }),
-  bulkAssignByFile: (gId, identifiers) =>
-    request("POST", `/groups/${gId}/bulk-assign-by-file`, { identifiers }),
+  bulkAssignByFile: (gId, rows) =>
+    request("POST", `/groups/${gId}/bulk-assign-by-file`, { rows }),
 };
 
 export const notificationsApi = {
@@ -133,9 +133,14 @@ export const quizApi = {
 // ── Question Bank API ───────────────────────────────────────────────────────
 // customTimer is optional (null = use quiz defaultTimer during playback)
 export const questionApi = {
+  tags: () => request("GET", "/question/tags"),
+  saveTag: (id, name) => id
+    ? request("PATCH", `/question/tags/${id}`, { name })
+    : request("POST", "/question/tags", { name }),
+  deleteTag: (id) => request("DELETE", `/question/tags/${id}`),
   getAll: () => request("GET", "/question"),
   getById: (id) => request("GET", `/question/${id}`),
-  // body: { questionText, questionType, options[], customTimer? }
+  // body: { questionText, questionType, options[], tagIds?, customTimer? }
   create: (body) => request("POST", "/question", body),
   bulkCreate: (questions) => request("POST", "/question/bulk", { questions }),
   update: (id, body) => request("PATCH", `/question/${id}`, body),
@@ -163,11 +168,20 @@ export const runtimeApi = {
 // Read-only — fetches analytics for completed quizzes from quiz submissions.
 export const analyticsApi = {
   getCompletedQuizzes: () => request("GET", "/analytics/quizzes"),
-  getQuizAnalytics: (quizId) => request("GET", `/analytics/quizzes/${quizId}`),
+  getQuizAnalytics: (quizId, { includePhone = false } = {}) =>
+    request(
+      "GET",
+      `/analytics/quizzes/${quizId}${includePhone ? "?includePhone=true" : ""}`,
+    ),
 };
 
 // ── Quiz Composition API ────────────────────────────────────────────────────
 export const quizCompositionApi = {
+  replaceQuestions: (quizId, questionIds, originalIds) =>
+    request("PUT", `/quiz-composition/${quizId}/questions`, {
+      questionIds,
+      originalIds,
+    }),
   getQuestions: (quizId) =>
     request("GET", `/quiz-composition/${quizId}/questions`),
   addQuestions: (quizId, questionIds) =>
@@ -179,3 +193,19 @@ export const quizCompositionApi = {
       questionIds,
     }),
 };
+
+// Shared screens send only their capability, never a signed-in user's token.
+export async function readViewer(id, token, signal) {
+  const shared = token !== null;
+  const headers = shared
+    ? { "X-Viewer-Token": token }
+    : { Authorization: `Bearer ${await getToken()}` };
+  const sentAt = Date.now();
+  const res = await fetch(`${BASE}/quiz/${encodeURIComponent(id)}/viewer${shared ? "/public" : ""}`, {
+    headers, signal, cache: "no-store", referrerPolicy: "no-referrer",
+  });
+  const headersAt = Date.now();
+  if (!res.ok) throw createApiError(res.status, {});
+  const { data } = await res.json();
+  return { ...data, sentAt, headersAt };
+}

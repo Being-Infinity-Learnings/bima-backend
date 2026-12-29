@@ -110,14 +110,14 @@ function pendingPhaseJobKey(quizId) {
 // sequence isn't atomic, and two callers interleaving it can orphan or
 // wrongly remove a job. The lock-free submit path uses
 // scheduleEarlyFinish() below instead.
-async function schedulePhaseAction(quizId, action, delayMs, questionIndex) {
+async function schedulePhaseAction(quizId, action, deadline, questionIndex) {
   await cancelPhaseAction(quizId);
 
   const job = await runtimeQueue.add(
     action,
     { quizId, action, questionIndex },
     {
-      delay: Math.max(delayMs, 0),
+      delay: Math.max(deadline - Date.now(), 0),
       removeOnComplete: true,
       removeOnFail: true,
       attempts: 3,

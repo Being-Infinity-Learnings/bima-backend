@@ -1,7 +1,11 @@
+const { validateTagIds } = require("./question-tags");
 const questionService = require("./question.service");
 
 async function createQuestion(req, res) {
   try {
+    const tagError = await validateTagIds([req.body]);
+    if (tagError) return res.status(400).json({ success: false, message: tagError });
+
     if (req.body.customTimer != null && req.body.customTimer <= 0) {
       return res.status(400).json({
         success: false,
@@ -83,6 +87,9 @@ async function createQuestionsBulk(req, res) {
         errors,
       });
     }
+
+    const tagError = await validateTagIds(questions);
+    if (tagError) return res.status(400).json({ success: false, message: tagError });
 
     const created = await questionService.createQuestionsBulk(
       questions,
@@ -166,6 +173,9 @@ async function updateQuestion(req, res) {
         message: "Question ID is required",
       });
     }
+
+    const tagError = await validateTagIds([req.body]);
+    if (tagError) return res.status(400).json({ success: false, message: tagError });
 
     if (req.body.customTimer != null && req.body.customTimer <= 0) {
       return res.status(400).json({
