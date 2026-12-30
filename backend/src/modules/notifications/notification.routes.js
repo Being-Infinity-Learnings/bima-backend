@@ -301,4 +301,45 @@ router.get(
  */
 router.get("/my", authenticate, ctrl.getMyNotifications);
 
+/**
+ * @swagger
+ * /notifications/{id}:
+ *   delete:
+ *     summary: Delete a pending scheduled notification (ADMIN only)
+ *     description: >
+ *       Deletes a scheduled notification before it has been dispatched
+ *       (status must be `PENDING`). Already sent or failed notifications
+ *       cannot be deleted.
+ *     tags: [Notifications]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *           format: uuid
+ *         description: UUID of the pending scheduled notification to delete
+ *     responses:
+ *       200:
+ *         description: Scheduled notification deleted successfully
+ *       400:
+ *         description: Invalid ID or notification is not pending
+ *       401:
+ *         description: Missing or invalid Bearer token
+ *       403:
+ *         description: Insufficient role (requires ADMIN)
+ *       404:
+ *         description: Notification not found
+ *       409:
+ *         description: Notification was already dispatched
+ */
+router.delete(
+  "/:id",
+  authenticate,
+  authorize("ADMIN"),
+  ctrl.deleteNotification,
+);
+
 module.exports = router;
