@@ -2,13 +2,15 @@ import { clockSample } from "./viewerTiming.js";
 
 // Fetch the latest state on every read. A suspended tab or a lost response
 // can skip a poll without losing the next round's transition.
-export function followViewer({ read, onUpdate, onError }) {
+export function followViewer({ read, onUpdate, onError, onConnected }) {
   let timer;
   let current;
   let stopped = false;
 
+  let completed = false;
+
   function refresh() {
-    if (stopped) return;
+    if (stopped || document.hidden) return;
     clearTimeout(timer);
     current?.abort();
     const request = new AbortController();
@@ -19,15 +21,23 @@ export function followViewer({ read, onUpdate, onError }) {
     timer = setTimeout(() => {
       onError(false);
       refresh();
-    }, 3000);
+    }, completed ? 10000 : 3000);
 
-    read(request.signal).then(data => {
+    read(request.signal, completed).then(data => {
       if (stopped || request.signal.aborted) return;
       const received = Date.now();
       clearTimeout(timer);
-      onUpdate(data, received);
-      const interval = data.phase === "COMPLETED" ? 10000
-        : data.phase === "WAITING" ? 1000 : 500;
+      if (data) {
+        completed = data.phase === "COMPLETED";
+        onUpdate(data, received);
+      } else {
+        onConnected?.();
+      }
+      if (completed) {
+        timer = setTimeout(refresh, 10000);
+        return;
+      }
+      const interval = data.phase === "WAITING" ? 1000 : 500;
       const serverNow = received + clockSample(data, received).offset;
       const untilEnd = Date.parse(data.endsAt) - serverNow;
       const delay = Math.max(75, interval - (received - started));
@@ -40,12 +50,15 @@ export function followViewer({ read, onUpdate, onError }) {
       const denied = [401, 403, 404].includes(error.status);
       onError(denied);
       if (denied) stop();
-      else timer = setTimeout(refresh, 500);
+      else timer = setTimeout(refresh, completed ? 10000 : 500);
     });
   }
 
   function resume() {
-    if (!document.hidden) refresh();
+    if (!document.hidden) {
+      completed = false;
+      refresh();
+    }
   }
 
   function stop() {

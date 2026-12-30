@@ -36,18 +36,13 @@ function registerQuizEvents(io, socket) {
 
       let leaderboardPayload = null;
       let questionResults = null;
-      let finalResult = null;
 
-      if (phase === "LEADERBOARD" || phase === QuizPhase.RESULTS) {
-        leaderboardPayload = await fresh.buildLeaderboardPayload();
-
+      if (phase === QuizPhase.LEADERBOARD || phase === QuizPhase.RESULTS) {
+        const leaderboard = await fresh.getLeaderboard();
+        leaderboardPayload = fresh.buildLeaderboardPayload(leaderboard);
         questionResults =
           fresh.runtime.lastQuestionResults?.[socket.dbUser.id] ??
-          (await fresh.buildQuestionResults())[socket.dbUser.id];
-      }
-
-      if (phase === QuizPhase.RESULTS) {
-        finalResult = fresh.runtime.finalResults?.[socket.dbUser.id];
+          (await fresh.buildQuestionResults(leaderboard)).get(socket.dbUser.id);
       }
 
       socket.emit("quizJoined", {
@@ -55,7 +50,7 @@ function registerQuizEvents(io, socket) {
         data: snapshot,
       });
 
-      if (phase === "LEADERBOARD" || phase === QuizPhase.RESULTS) {
+      if (leaderboardPayload) {
         socket.emit("leaderboardUpdated", {
           success: true,
           data: leaderboardPayload,
@@ -70,7 +65,7 @@ function registerQuizEvents(io, socket) {
       if (phase === QuizPhase.RESULTS) {
         socket.emit("finalResults", {
           success: true,
-          data: finalResult,
+          data: fresh.runtime.finalResults?.[socket.dbUser.id],
         });
       }
 

@@ -8,7 +8,7 @@ import "./QuizExportModal.css";
 
 const T = APP_CONFIG.theme;
 
-export default function QuizExportModal({ quiz, participants, onClose }) {
+export default function QuizExportModal({ quiz, participants, onClose, leaderboardColumns }) {
   const [includePhone, setIncludePhone] = useState(false);
   const [includeCollege, setIncludeCollege] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -19,11 +19,11 @@ export default function QuizExportModal({ quiz, participants, onClose }) {
     setError("");
     try {
       let entries = participants;
-      if (includePhone) {
+      if (!leaderboardColumns && includePhone) {
         const analytics = await analyticsApi.getQuizAnalytics(quiz.id, { includePhone });
         entries = analytics.leaderboard;
       }
-      const columns = [
+      const columns = leaderboardColumns ?? [
         ["Rank", "rank"],
         ["Name", "fullName"],
         ["Email", "email"],
@@ -40,9 +40,9 @@ export default function QuizExportModal({ quiz, participants, onClose }) {
         ...entries.map((entry) => columns.map(([, key]) => entry[key] ?? "")),
       ]);
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, "Participants");
+      XLSX.utils.book_append_sheet(workbook, sheet, leaderboardColumns ? "Leaderboard" : "Participants");
       const filename = quiz.title.trim().replace(/[^\p{L}\p{N}_-]+/gu, "-");
-      XLSX.writeFile(workbook, `${filename || "quiz"}-participants.xlsx`);
+      XLSX.writeFile(workbook, `${filename || "quiz"}-${leaderboardColumns ? "leaderboard" : "participants"}.xlsx`);
       onClose();
     } catch (err) {
       setError(err.message || "Failed to export participants.");
@@ -55,7 +55,7 @@ export default function QuizExportModal({ quiz, participants, onClose }) {
     <Modal
       open
       width={440}
-      title="Export quiz participants"
+      title={leaderboardColumns ? "Export leaderboard" : "Export quiz participants"}
       onClose={() => !exporting && onClose()}
     >
       <div
@@ -79,25 +79,31 @@ export default function QuizExportModal({ quiz, participants, onClose }) {
             </div>
           </div>
         </div>
-        <fieldset className="quiz-export__options" disabled={exporting}>
-          <legend>Optional columns</legend>
-          {[
-            [Phone, "Include phone number", includePhone, setIncludePhone],
-            [GraduationCap, "Include college", includeCollege, setIncludeCollege],
-          ].map(([Icon, label, checked, setChecked]) => (
-            <label key={label} className="quiz-export__option">
-              <Icon size={17} aria-hidden="true" />
-              <span>{label}</span>
-              <input
-                className="quiz-export__switch"
-                type="checkbox"
-                role="switch"
-                checked={checked}
-                onChange={(event) => setChecked(event.target.checked)}
-              />
-            </label>
-          ))}
-        </fieldset>
+        {leaderboardColumns ? (
+          <p className="quiz-export__meta">
+            {leaderboardColumns.map(([label]) => label).join(" · ")}
+          </p>
+        ) : (
+          <fieldset className="quiz-export__options" disabled={exporting}>
+            <legend>Optional columns</legend>
+            {[
+              [Phone, "Include phone number", includePhone, setIncludePhone],
+              [GraduationCap, "Include college", includeCollege, setIncludeCollege],
+            ].map(([Icon, label, checked, setChecked]) => (
+              <label key={label} className="quiz-export__option">
+                <Icon size={17} aria-hidden="true" />
+                <span>{label}</span>
+                <input
+                  className="quiz-export__switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={checked}
+                  onChange={(event) => setChecked(event.target.checked)}
+                />
+              </label>
+            ))}
+          </fieldset>
+        )}
         {error && (
           <p className="quiz-export__error" role="alert" style={{ color: T.danger.text, background: T.danger.bg }}>
             {error}

@@ -16,7 +16,7 @@
 const prisma = require("../../config/prisma");
 
 const store = require("./runtime.store");
-const { voteSummary } = require("./viewer.snapshot");
+const { historyResults, hasViewerRoster, voteSummary, viewerSnapshot } = require("./viewer.snapshot");
 
 const { QuizPhase, RuntimeConfig } = require("./runtime.constants");
 
@@ -394,7 +394,7 @@ class RuntimeEngine {
 
     const leaderboard = await this.getLeaderboard();
 
-    const finalResults = await this.buildFinalResults(leaderboard);
+    const finalResults = this.buildFinalResults(leaderboard);
 
     // Award BI Coins based on quiz config and score percentage.
     const maxPossibleScore =
@@ -768,40 +768,18 @@ class RuntimeEngine {
       this.runtime.viewerBoard = this.viewerStandings(leaderboard);
     }
     this.runtime.previousRanks = null;
-    socketBroadcast.broadcastLeaderboard(this.quizId, {
-      leaderboard: leaderboard.slice(0, 10),
-      totalParticipants: leaderboard.length,
-    });
+    socketBroadcast.broadcastLeaderboard(this.quizId, this.buildLeaderboardPayload(leaderboard));
   }
 
-  // Build a leaderboard payload limited to the top N entries.
-  async buildLeaderboardPayload(limit = 10) {
-    const leaderboard = await this.getLeaderboard();
-    const totalParticipants = await store.leaderboardSize(this.quizId);
-    return {
-      leaderboard: leaderboard.slice(0, limit),
-      totalParticipants,
-    };
+  buildLeaderboardPayload(leaderboard) {
+    return { leaderboard: leaderboard.slice(0, 10), totalParticipants: leaderboard.length };
   }
 
-  async buildResultsPayload() {
-    const totalParticipants = await store.leaderboardSize(this.quizId);
-    return {
-      leaderboard: await this.getLeaderboard(),
-      totalParticipants,
-    };
-  }
-
-  // Construct final results map for broadcast/storage.
-  // Accepts an optional pre-fetched leaderboard to avoid a redundant Redis call
-  // when the caller (enterResults) already has it.
-  async buildFinalResults(leaderboard) {
+  // Keep the participant count and ranks from the same snapshot.
+  buildFinalResults(leaderboard) {
     const results = new Map();
-
-    const lb = leaderboard ?? (await this.getLeaderboard());
-    const totalParticipants = await store.leaderboardSize(this.quizId);
-
-    for (const entry of lb) {
+    const totalParticipants = leaderboard.length;
+    for (const entry of leaderboard) {
       results.set(entry.userId, {
         rank: entry.rank,
 
@@ -818,13 +796,12 @@ class RuntimeEngine {
   }
 
   // Build per-user question results (correct flag, score, rank, etc.).
-  async buildQuestionResults(ranked, submissions) {
+  async buildQuestionResults(leaderboard, submissions) {
     const correctOptionIds = this.runtime.currentQuestion.options
       .filter((option) => option.isCorrect)
       .map((option) => option.id);
 
     const results = new Map();
-    const leaderboard = ranked ?? await this.getLeaderboard();
     const answers = submissions ?? new Map(await store.getAllSubmissions(this.quizId));
     const totalParticipants = leaderboard.length;
 
@@ -858,31 +835,6 @@ class RuntimeEngine {
   //   3. joinedAt, ascending (earlier join wins)
   async getLeaderboard() {
     return store.getLeaderboard(this.quizId);
-  }
-
-  // Convenience: top N entries from leaderboard.
-  async getTopLeaderboard(limit = 10) {
-    const leaderboard = await this.getLeaderboard();
-    return leaderboard.slice(0, limit);
-  }
-
-  // Return a user's current rank or null if not present.
-  async getUserRank(userId) {
-    const leaderboard = await this.getLeaderboard();
-
-    const index = leaderboard.findIndex((entry) => entry.userId === userId);
-
-    if (index === -1) {
-      return null;
-    }
-
-    return index + 1;
-  }
-
-  // Return a user's current total score.
-  async getUserScore(userId) {
-    const entry = await store.getLeaderboardEntry(this.quizId, userId);
-    return entry?.score ?? 0;
   }
 
   // Build the canonical runtime state object sent to clients.
@@ -943,14 +895,6 @@ class RuntimeEngine {
     }
   }
 
-  // Return whether the runtime is currently active/running.
-  isRunning() {
-    return (
-      this.runtime.phase !== QuizPhase.COMPLETED &&
-      this.runtime.phase !== QuizPhase.WAITING
-    );
-  }
-
   // Remove a user from the connected-users presence set (Redis SET). The
   // add side is now handled atomically by joinParticipant() above.
   async removeConnectedUser(userId) {
@@ -958,9 +902,20 @@ class RuntimeEngine {
   }
 
   // Mark the quiz completed in the DB, broadcast final state, cancel any
-  // dangling phase job, and destroy all Redis keys for this runtime.
+  // dangling phase job, and retain only the short-lived final slide in Redis.
   async complete() {
     this.runtime.completedAt = new Date();
+    // Commit the public projection and completion together, before Redis cleanup.
+    // Preserve any link created or revoked while the quiz was live.
+    // A rolling deployment may leave a final phase without the viewer roster.
+    if (!hasViewerRoster(this.runtime.viewerBoard, this.runtime.finalResults)) {
+      const scores = this.runtime.finalResults;
+      const rows = await this.getLeaderboard();
+      this.runtime.viewerBoard = this.viewerStandings(rows.filter(row => !scores || scores[row.userId]));
+    }
+    const standings = viewerSnapshot({ ...this.runtime, phase: "COMPLETED", phaseEndsAt: null });
+    const results = historyResults(standings);
+    let committed = false;
     try {
       await prisma.quiz.update({
         where: {
@@ -971,8 +926,15 @@ class RuntimeEngine {
           status: "COMPLETED",
 
           completedAt: this.runtime.completedAt,
+          viewer: {
+            upsert: {
+              create: { standings, results },
+              update: { standings, results },
+            },
+          },
         },
       });
+      committed = true;
     } catch (err) {
       // P2025 = record not found. Quiz was deleted while the runtime was
       // still running — skip the status update and let cleanup proceed.
@@ -987,7 +949,9 @@ class RuntimeEngine {
     await this.broadcastRuntimeState();
 
     await cancelPhaseAction(this.quizId);
-    await store.deleteAll(this.quizId, this.runtime);
+    await store.deleteAll(this.quizId, committed
+      ? { standings, completedAt: this.runtime.completedAt }
+      : null);
 
     // Tell runtime.manager.withEngine() not to resurrect the state key we
     // just deleted by re-saving it afterwards.

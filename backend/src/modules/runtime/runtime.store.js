@@ -22,8 +22,8 @@
 //   quiz:{id}:submissions        - HASH, field=userId, value=JSON submission
 //                                  (current question only; cleared each
 //                                  time a new question starts)
-//   quiz:{id}:screen             - final slide after runtime cleanup
-//   quiz:{id}:viewer-link        - optional revocable public access token
+//   quiz:{id}:screen             - final standings, cached until 15 minutes after completion
+//   quiz:{id}:viewer-link        - temporary legacy link, discarded on cleanup
 //   quiz:{id}:submissions:open   - id of the question currently accepting
 //                                  answers. Set when a question opens,
 //                                  deleted the instant finishQuestion()
@@ -176,6 +176,7 @@ function keys(quizId) {
   return {
     state: `quiz:${quizId}:state`,
     screen: `quiz:${quizId}:screen`,
+    viewerAccess: `quiz:${quizId}:viewer-access`,
     link: `quiz:${quizId}:viewer-link`,
     leaderboard: `quiz:${quizId}:leaderboard`,
     leaderboardMeta: `quiz:${quizId}:leaderboard:meta`,
@@ -194,14 +195,11 @@ function compositeScore(score, aggregateTimeMs) {
 
 // ---- Core state (phase/timing/current question/results) ----
 
-const FINAL_VIEW_MS = 60 * 60 * 1000;
+const STANDINGS_CACHE_MS = 15 * 60 * 1000;
 
-function retainStandings(transaction, k, state, completedAt) {
-  const expiresAt = completedAt + FINAL_VIEW_MS;
-  const final = viewerSnapshot({ ...state, phase: "COMPLETED", phaseEndsAt: null });
-  transaction.set(k.screen, JSON.stringify({ ...final, expiresAt }), "PXAT", expiresAt);
-  // Expire only an existing link. A revoked token must never be recreated.
-  transaction.pexpireat(k.link, expiresAt);
+function cacheStandings(client, quizId, standings, completedAt) {
+  const expiresAt = completedAt.getTime() + STANDINGS_CACHE_MS;
+  return client.set(keys(quizId).screen, JSON.stringify(standings), "PXAT", expiresAt);
 }
 
 // Every save bumps a version counter on the state itself. This is what
@@ -217,7 +215,8 @@ async function saveState(quizId, state) {
     // Persist the actual rankings before teardown, including non-submitters
     // and tie-breaks that cannot be reconstructed from submitted answers.
     const transaction = redis.multi().set(k.state, JSON.stringify(state));
-    retainStandings(transaction, k, state, new Date(state.phaseEndsAt).getTime());
+    const final = viewerSnapshot({ ...state, phase: "COMPLETED", phaseEndsAt: null });
+    cacheStandings(transaction, quizId, final, new Date(state.phaseEndsAt));
     await transaction.exec();
     return;
   }
@@ -234,18 +233,19 @@ async function stateExists(quizId) {
   return exists === 1;
 }
 
-// Remove every key associated with a quiz's runtime (state, leaderboard,
-// submissions, connected users). Called when moving a quiz back to DRAFT,
-// deleting it, or when a runtime completes.
-async function deleteAll(quizId, completedState = null) {
+// On completion keep only the committed standings, with expiry anchored to
+// the actual completion time. Deletion and unpublishing clear every key.
+async function deleteAll(quizId, completed = null) {
   const k = keys(quizId);
   const transaction = redis.multi();
-  if (completedState) {
-    retainStandings(transaction, k, completedState, completedState.completedAt.getTime());
+  if (completed) {
+    cacheStandings(transaction, quizId, completed.standings, completed.completedAt);
   } else {
-    transaction.del(k.screen, k.link);
+    transaction.del(k.screen);
   }
   await transaction.del(
+    k.viewerAccess,
+    k.link,
     k.state,
     k.leaderboard,
     k.leaderboardMeta,
@@ -314,15 +314,6 @@ async function updateLeaderboard(
   );
 
   return entry.score;
-}
-
-async function getLeaderboardEntry(quizId, userId) {
-  const raw = await redis.hget(keys(quizId).leaderboardMeta, userId);
-  return raw ? JSON.parse(raw) : null;
-}
-
-async function leaderboardSize(quizId) {
-  return redis.zcard(keys(quizId).leaderboard);
 }
 
 async function getLeaderboardUserIds(quizId) {
@@ -537,7 +528,8 @@ async function withLock(
 }
 
 module.exports = {
-  FINAL_VIEW_MS,
+  STANDINGS_CACHE_MS,
+  cacheStandings,
   keys,
   saveState,
   loadState,
@@ -546,8 +538,6 @@ module.exports = {
 
   joinParticipant,
   updateLeaderboard,
-  getLeaderboardEntry,
-  leaderboardSize,
   getLeaderboardUserIds,
   getLeaderboard,
 

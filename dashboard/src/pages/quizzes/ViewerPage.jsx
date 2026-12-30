@@ -1,11 +1,14 @@
-import { memo, useEffect, useLayoutEffect, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import QuizExportModal from "../analytics/QuizExportModal.jsx";
 import { useLocation, useParams } from "react-router-dom";
-import { Maximize, Minimize, Check, Trophy, Crown, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
+import { Download, Maximize, Minimize, Check, Trophy, Crown, Search, X } from "lucide-react";
 import { readViewer } from "../../services/api.service.js";
 import { APP_CONFIG } from "../../config/app.config.js";
 import { followViewer } from "./followViewer.js";
-import { nextSlide, nextTick, isFinalSlide, screenMode, rankMovement } from "./viewerTiming.js";
+import { nextSlide, nextTick, isFinalSlide, canExportStandings, screenMode, rankMovement, LIVE_ROWS } from "./viewerTiming.js";
 import { LobbyPlayers, PlayerAvatar } from "./ViewerPlayers.jsx";
+import coinIcon from "../../config/assets/bi-coin.webp";
 import "./Viewer.css";
 
 export default function ViewerPage({ shared = false }) {
@@ -19,6 +22,7 @@ function Screen({ id, token }) {
   const [slide, setSlide] = useState(null);
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(Date.now);
+  const [exportOpen, setExportOpen] = useState(false);
   const [full, setFull] = useState(false);
 
   useEffect(() => {
@@ -28,22 +32,22 @@ function Screen({ id, token }) {
   }, []);
 
   const deadline = slide?.deadline;
-  const expiry = slide?.expiresLocally;
   useEffect(() => {
-    if (!deadline && !expiry) return;
+    if (!deadline) return;
     let timer;
     function tick() {
       const time = Date.now();
       setNow(time);
-      const delay = deadline ? nextTick(deadline - time) : expiry - time;
+      const delay = nextTick(deadline - time);
       if (delay > 0) timer = setTimeout(tick, delay);
     }
     tick();
     return () => clearTimeout(timer);
-  }, [deadline, expiry]);
+  }, [deadline]);
 
   useEffect(() => followViewer({
-    read: signal => readViewer(id, token, signal),
+    read: (signal, checkOnly) => readViewer(id, token, signal, checkOnly),
+    onConnected: () => setNotice(""),
     onUpdate(data, received) {
       setNow(received);
       setSlide(previous => nextSlide(previous, data, received));
@@ -64,13 +68,11 @@ function Screen({ id, token }) {
     window.scrollTo(0, 0);
   }, [scene]);
 
-  if (expiry && now >= expiry) {
-    return <main className="quiz-screen"><h1>Final standings have expired.</h1></main>;
-  }
   if (!slide) return <main className="quiz-screen"><h1>{notice || "Connecting to the quiz…"}</h1></main>;
   const { phase, title, question, leaderboard, endsAt } = slide;
   const mode = screenMode(slide);
   const ranked = mode === "standings";
+  const exportReady = token === null && ranked && canExportStandings(slide);
   const remaining = Math.max(0, slide.deadline - now);
   const seconds = Math.ceil(remaining / 1000);
   const countdown = seconds >= 3600 ? new Date(endsAt).toLocaleString()
@@ -133,10 +135,26 @@ function Screen({ id, token }) {
       <header>
         {brand}
         <strong>{title}</strong>
-        <span className={mode === "question" ? "screen-clock" : ""}>
-          {label} {timed && <b className={seconds <= 5 ? "closing" : ""}>{countdown}</b>}
-        </span>
-        {fullscreenButton}
+        {final && ranked ? (
+          <div className="result-toolbar">
+            <div className="result-label"><Trophy size="1.15em" aria-hidden="true" />{label}</div>
+            {token === null && <button
+              className="final-export"
+              disabled={!exportReady}
+              onClick={() => setExportOpen(true)}
+            >
+              <Download size="1.15em" aria-hidden="true" /> Export
+            </button>}
+            {fullscreenButton}
+          </div>
+        ) : (
+          <>
+            <span className={mode === "question" ? "screen-clock" : ""}>
+              {label} {timed && <b className={seconds <= 5 ? "closing" : ""}>{countdown}</b>}
+            </span>
+            {fullscreenButton}
+          </>
+        )}
       </header>
       {notice && <p role="status">{notice}</p>}
       {mode === "question" && slide.durationMs > 0 && (
@@ -167,7 +185,25 @@ function Screen({ id, token }) {
       {ranked && (
         <div key={scene} className={final ? "screen-columns final-board" : "screen-columns ranked"}>
           {final && <Podium rows={leaderboard} />}
-          <Standings rows={leaderboard} final={final} />
+          <Standings
+            rows={leaderboard}
+            final={final}
+            showCoins={final && slide.coinRewardsEnabled}
+          />
+          {exportReady && exportOpen && createPortal(
+            <QuizExportModal
+              quiz={{ title }}
+              participants={leaderboard}
+              leaderboardColumns={[
+                ["Rank", "rank"],
+                ["Name", "fullName"],
+                ["Points", "totalScore"],
+                ...(slide.coinRewardsEnabled ? [["Coins earned", "coinsEarned"]] : []),
+              ]}
+              onClose={() => setExportOpen(false)}
+            />,
+            document.body
+          )}
           {!final && question && (
             <section className="screen-breakdown">
               <div className="screen-meta">
@@ -245,47 +281,66 @@ function Podium({ rows }) {
   );
 }
 
-const PAGE_SIZE = 10;
-
-function Standings({ rows, final }) {
-  const [page, setPage] = useState(0);
-  const [paused, setPaused] = useState(false);
-  const pages = final ? 1 : Math.ceil(rows.length / PAGE_SIZE);
-  const visibleRows = final ? rows : rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-  // Animate each page only on its first appearance in this round.
-  const [seen, setSeen] = useState(() => new Set());
-  const animate = !final && !seen.has(page);
-
-  useEffect(() => {
-    if (!animate) return;
-    const timer = setTimeout(() => setSeen(previous => new Set(previous).add(page)), 1750);
-    return () => clearTimeout(timer);
-  }, [page, animate]);
-
-  useEffect(() => {
-    if (paused || pages < 2) return;
-    const timer = setInterval(() => setPage(p => (p + 1) % pages), 5000);
-    return () => clearInterval(timer);
-  }, [paused, pages]);
-
-  function move(delta) {
-    setPaused(true);
-    setPage(p => (p + delta + pages) % pages);
-  }
+function Standings({ rows, final, showCoins }) {
+  const [query, setQuery] = useState("");
+  const search = useRef(null);
+  const term = query.trim().toLowerCase();
+  // If the search bar is pinned, bring the first match back into view.
+  useLayoutEffect(() => {
+    const board = search.current?.closest("aside");
+    if (board && board.getBoundingClientRect().top < 0) board.scrollIntoView();
+  }, [query]);
+  const matches = final && term
+    ? rows.filter(row => (row.fullName || "Player").toLowerCase().includes(term))
+    : rows;
 
   return (
-    <aside style={final ? { animationDelay: `${Math.min(rows.length, 3) * REVEAL_INTERVAL}ms` } : undefined}>
-      <h2><Trophy /> {final ? "Full leaderboard" : "Leaderboard"}</h2>
-      <p>{rows.length} {rows.length === 1 ? "participant" : "participants"}</p>
-      <ol key={page} className="screen-ranks">
-        {visibleRows.map(row => {
-          const { change, offset } = rankMovement(row, page, PAGE_SIZE);
+    <aside className={showCoins ? "with-coins" : undefined} style={final ? { animationDelay: `${Math.min(rows.length, 3) * REVEAL_INTERVAL}ms` } : undefined}>
+      {final ? (
+        <div className="final-tools">
+          <div className="final-heading">
+            <h2><Trophy aria-hidden="true" /> Full leaderboard</h2>
+            <p aria-live="polite">
+              {term && `${matches.length.toLocaleString()} of `}
+              {rows.length.toLocaleString()} {rows.length === 1 ? "participant" : "participants"}
+            </p>
+          </div>
+          <div className="final-search">
+            <Search size={18} aria-hidden="true" />
+            <input type="search" ref={search} aria-label="Search leaderboard by name"
+              placeholder="Search by name" value={query} onChange={e => setQuery(e.target.value)} />
+            {query && (
+              <button aria-label="Clear search" onClick={() => {
+                setQuery("");
+                search.current.focus();
+              }}><X size={17} /></button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <h2><Trophy /> Leaderboard</h2>
+          <p>{rows.length} {rows.length === 1 ? "participant" : "participants"}</p>
+        </>
+      )}
+      {final && (matches.length ? (
+        <div className="final-labels" aria-hidden="true">
+          <span>Rank</span><span>Player</span><span>Points</span>
+          {showCoins && <span><small>Coins earned</small></span>}
+        </div>
+      ) : (
+        <p className="final-empty">{rows.length ? "No matching players. Try a different name." : "No participants."}</p>
+      ))}
+      <ol className="screen-ranks" aria-label={final ? "Final standings" : "Live standings"}
+        tabIndex={!final && rows.length > LIVE_ROWS ? 0 : undefined}
+        style={final ? undefined : { "--live-rows": LIVE_ROWS }}>
+        {matches.map(row => {
+          const { change, offset } = rankMovement(row);
           const direction = change > 0 ? "up" : change < 0 ? "down" : "";
           return (
             <li key={row.avatar ?? row.rank} className={direction} data-rank={row.rank}>
               <b>{row.rank}</b>
-              <div className={animate && change ? "rank-moving" : ""}
-                style={{ "--start": `${offset * 100}%` }}>
+              <div className={!final && change ? "rank-moving" : undefined} style={!final && change ? { "--start": `${offset * 100}%` } : undefined}>
                 <PlayerAvatar fullName={row.fullName} />
                 <span title={row.fullName}>{row.fullName || "Player"}</span>
                 {change !== 0 && (
@@ -294,21 +349,18 @@ function Standings({ rows, final }) {
                   </em>
                 )}
                 <strong>{final ? row.totalScore.toLocaleString() : row.totalScore}</strong>
+                {showCoins && (
+                  <span className="final-coins" aria-label={row.coinsEarned == null
+                    ? "Coins pending" : `${row.coinsEarned} coins earned`}>
+                    <img src={coinIcon} alt="" />
+                    {row.coinsEarned?.toLocaleString() ?? "—"}
+                  </span>
+                )}
               </div>
             </li>
           );
         })}
       </ol>
-      {pages > 1 && (
-        <nav aria-label="Leaderboard pages">
-          <button aria-label="Previous page" onClick={() => move(-1)}><ChevronLeft /></button>
-          {page + 1} / {pages}
-          <button aria-label="Next page" onClick={() => move(1)}><ChevronRight /></button>
-          <button aria-label={paused ? "Resume" : "Pause"} onClick={() => setPaused(!paused)}>
-            {paused ? <Play /> : <Pause />}
-          </button>
-        </nav>
-      )}
     </aside>
   );
 }

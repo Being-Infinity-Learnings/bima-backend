@@ -43,6 +43,13 @@ function viewerScores(state) {
     ? state.lastQuestionResults : null;
 }
 
+function hasViewerRoster(rows, scores) {
+  if (!Array.isArray(rows)) return false;
+  if (!scores) return rows.every(row => Number.isFinite(row?.totalScore) && Number.isInteger(row.rank));
+  const expected = new Set(Object.keys(scores));
+  return rows.length === expected.size && rows.every(row => expected.delete(row?.userId));
+}
+
 // Project only the current round from the player runtime. The raw
 // runtime includes future questions, answer keys and private user results.
 function viewerSnapshot(state) {
@@ -63,6 +70,8 @@ function viewerSnapshot(state) {
     snapshot.durationMs = Date.parse(state.phaseEndsAt) - Date.parse(state.phaseStartedAt);
   }
   const standings = ["LEADERBOARD", "RESULTS", "COMPLETED"].includes(phase);
+  const final = phase === "RESULTS" || phase === "COMPLETED";
+  if (final) snapshot.coinRewardsEnabled = quiz.coinRewardsEnabled === true;
   if (standings && state.viewerBoard) {
     const scores = viewerScores(state);
     snapshot.leaderboard = state.viewerBoard.map(row => {
@@ -72,6 +81,8 @@ function viewerSnapshot(state) {
         rank: result.rank,
         previousRank: row.previousRank,
         totalScore: result.totalScore,
+        // The last answer reveal can precede the reward transaction.
+        ...(snapshot.coinRewardsEnabled && { coinsEarned: result.coinsEarned ?? null }),
       };
     }).sort((a, b) => a.rank - b.rank);
     snapshot.totalParticipants = state.viewerBoard.length;
@@ -96,4 +107,15 @@ function viewerSnapshot(state) {
   return snapshot;
 }
 
-module.exports = { voteSummary, isScoredRound, viewerScores, viewerSnapshot, viewerPlayer };
+function historyResults({ leaderboard, totalParticipants }) {
+  return {
+    createMany: {
+      data: leaderboard.map(({ avatar, rank, totalScore }) => ({
+        avatar, rank, totalScore, totalParticipants,
+      })),
+      skipDuplicates: true,
+    },
+  };
+}
+
+module.exports = { historyResults, hasViewerRoster, voteSummary, isScoredRound, viewerScores, viewerSnapshot, viewerPlayer };

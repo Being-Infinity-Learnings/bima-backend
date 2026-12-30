@@ -19,7 +19,6 @@ export function nextSlide(previous, data, now) {
     ...data,
     clock,
     deadline: data.endsAt ? Date.parse(data.endsAt) - clock.offset : null,
-    expiresLocally: data.expiresAt ? data.expiresAt - clock.offset : null,
   };
 }
 
@@ -35,6 +34,13 @@ export function isFinalSlide(slide) {
     (slide?.phase === "LEADERBOARD" && slide.number > 0 && slide.number === slide.totalQuestions);
 }
 
+// The podium can appear before the reward transaction finishes.
+export function canExportStandings({ phase, leaderboard, coinRewardsEnabled }) {
+  return (phase === "RESULTS" || phase === "COMPLETED") &&
+    Array.isArray(leaderboard) && leaderboard.length > 0 &&
+    (!coinRewardsEnabled || leaderboard.every(row => Number.isInteger(row.coinsEarned)));
+}
+
 export function screenMode(slide) {
   if (["LEADERBOARD", "RESULTS", "COMPLETED"].includes(slide.phase)) {
     const scoresReady = Array.isArray(slide.leaderboard) &&
@@ -46,10 +52,10 @@ export function screenMode(slide) {
   return slide.phase === "QUESTION" ? "question" : "lobby";
 }
 
-// Rows on another page enter from the corresponding edge of the list.
-export function rankMovement({ previousRank, rank }, page, pageSize) {
-  if (!previousRank) return { change: 0, offset: 0 };
-  const first = page * pageSize + 1;
-  const origin = Math.max(first - 1, Math.min(first + pageSize, previousRank));
-  return { change: previousRank - rank, offset: origin - rank };
+// Keep large jumps within one scroll area while reporting the full rank change.
+export const LIVE_ROWS = 10;
+
+export function rankMovement({ previousRank, rank }) {
+  const change = previousRank ? previousRank - rank : 0;
+  return { change, offset: Math.max(-LIVE_ROWS, Math.min(LIVE_ROWS, change)) };
 }
