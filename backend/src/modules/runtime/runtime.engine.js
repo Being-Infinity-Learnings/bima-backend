@@ -960,11 +960,20 @@ class RuntimeEngine {
   // Mark the quiz completed in the DB, broadcast final state, cancel any
   // dangling phase job, and destroy all Redis keys for this runtime.
   async complete() {
-    this.runtime.completedAt = new Date();
+    // A delayed retry must never end an earlier phase, replay rewards or
+    // move the results expiry forward by the length of a database outage.
+    if (this.runtime.phase !== QuizPhase.RESULTS) {
+      this._dirty = false;
+      return;
+    }
+    const end = this.runtime.phaseEndsAt;
+    this.runtime.completedAt = end && end <= new Date() ? end : new Date();
     try {
       await prisma.quiz.update({
         where: {
           id: this.quizId,
+          status: "LIVE",
+          completedAt: null,
         },
 
         data: {
@@ -974,12 +983,14 @@ class RuntimeEngine {
         },
       });
     } catch (err) {
-      // P2025 = record not found. Quiz was deleted while the runtime was
-      // still running — skip the status update and let cleanup proceed.
       if (err?.code !== "P2025") throw err;
-      console.warn(
-        `[Runtime] complete(): quiz ${this.quizId} not found in DB, skipping status update`,
-      );
+      // A previous attempt may have committed before Redis cleanup failed.
+      const quiz = await prisma.quiz.findUnique({
+        where: { id: this.quizId },
+        select: { status: true, completedAt: true },
+      });
+      if (quiz && quiz.status !== "COMPLETED") throw err;
+      if (quiz?.completedAt) this.runtime.completedAt = quiz.completedAt;
     }
 
     this.changePhase(QuizPhase.COMPLETED);

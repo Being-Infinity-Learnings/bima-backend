@@ -139,7 +139,7 @@ const runtimeWorker = new Worker(
 
 runtimeWorker.on("failed", (job, err) => {
   console.error(
-    `[quiz-runtime] job ${job?.id} (${job?.name}) failed:`,
+    `[quiz-runtime] job ${job?.id} (${job?.name}) quiz ${job?.data.quizId} attempt ${job?.attemptsMade} failed:`,
     err.message,
   );
 });

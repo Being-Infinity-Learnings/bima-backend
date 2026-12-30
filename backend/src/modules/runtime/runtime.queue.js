@@ -113,15 +113,18 @@ function pendingPhaseJobKey(quizId) {
 async function schedulePhaseAction(quizId, action, deadline, questionIndex) {
   await cancelPhaseAction(quizId);
 
+  // Completion is the only phase that can safely wait out a longer DB outage.
+  // Keep the other phases' timing and retry policy unchanged.
+  const completing = action === "complete";
   const job = await runtimeQueue.add(
     action,
     { quizId, action, questionIndex },
     {
       delay: Math.max(deadline - Date.now(), 0),
       removeOnComplete: true,
-      removeOnFail: true,
-      attempts: 3,
-      backoff: { type: "fixed", delay: 2000 },
+      removeOnFail: completing ? { age: 86400, count: 100 } : true,
+      attempts: completing ? 10 : 3,
+      backoff: { type: completing ? "exponential" : "fixed", delay: 2000 },
     },
   );
 

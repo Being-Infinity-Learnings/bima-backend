@@ -167,10 +167,33 @@ model Quiz {
 
   allowedGroups QuizAllowedGroup[]
 
+  viewer QuizViewer?
+
   submissions QuizSubmission[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// Kept separate so ordinary quiz queries never expose the public link.
+model QuizViewer {
+  quizId    String  @id
+  quiz      Quiz    @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  token     String?
+  standings Json?
+  results   QuizViewerResult[]
+}
+
+// Narrow lookup for the history page, keyed by the same per-quiz avatar as the podium.
+model QuizViewerResult {
+  quizId            String
+  avatar            String
+  rank              Int
+  totalScore        Int
+  totalParticipants Int
+  viewer            QuizViewer @relation(fields: [quizId], references: [quizId], onDelete: Cascade)
+
+  @@id([quizId, avatar])
 }
 
 model QuestionTag {
