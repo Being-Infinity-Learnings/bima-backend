@@ -131,14 +131,14 @@
 .screen-ranks .up em { color:#a4f5be; background:#143734 }
 .screen-ranks .down em { color:#ffb19d; background:#3c2631 }
 .screen-ranks .up > div { position:relative; z-index:1 }
-.screen-ranks .rank-moving { animation:viewer-rank .62s cubic-bezier(.22,.75,.2,1) }
-.screen-ranks .rank-moving em { animation:viewer-pop .28s .35s backwards }
+/* Keep the previous positions visible through the panel's entrance. */
+.screen-ranks .rank-moving { animation:viewer-rank 2.4s cubic-bezier(.32,.1,.68,.9) .6s backwards }
+.screen-ranks .rank-moving em { animation:viewer-pop .4s 2.1s backwards }
 .screen-ranks .up .rank-moving { --highlight:#1d493e; --line:#6ee7a4 }
 .screen-ranks .down .rank-moving { --highlight:#472534; --line:#ff9385 }
 @keyframes viewer-rank {
-  0% { transform:translateY(var(--start)); background-color:#101c30 }
-  20% { transform:translateY(var(--start)) scale(.98); background-color:var(--highlight,#1b2539) }
-  72% { transform:translateY(0); box-shadow:inset 3px 0 var(--line,#556482); background-color:var(--highlight,#16233a) }
+  0% { transform:translateY(var(--start)); background-color:var(--highlight,#1b2539) }
+  75% { transform:translateY(0); box-shadow:inset 3px 0 var(--line,#556482); background-color:var(--highlight,#16233a) }
   100% { transform:translateY(0) }
 }
 @media(max-width:850px) {
