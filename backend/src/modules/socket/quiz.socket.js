@@ -29,13 +29,18 @@ function registerQuizEvents(io, socket) {
       }
 
       socket.emit("quizJoined", { success: true, data: snapshot });
-      if (phase === QuizPhase.LEADERBOARD || phase === QuizPhase.RESULTS) {
-        const board = standings ?? await fresh.buildLeaderboardPayload();
+      const showingBoard = phase === QuizPhase.LEADERBOARD || phase === QuizPhase.RESULTS;
+      let questionResult = lastQuestionResults?.[userId];
+      if (showingBoard) {
+        // Older runtimes may have neither a cached top ten nor a personal result.
+        const rows = !standings || !questionResult ? await fresh.getLeaderboard() : null;
+        const board = standings ?? fresh.buildLeaderboardPayload(rows);
+        questionResult ??= (await fresh.buildQuestionResults(rows)).get(userId);
         socket.emit("leaderboardUpdated", { success: true, data: { ...board, ...metadata } });
       }
-      if (finishedQuestionIndex === currentQuestionIndex && lastQuestionResults?.[userId]) {
+      if (questionResult && (showingBoard || finishedQuestionIndex === currentQuestionIndex)) {
         socket.emit("questionResults", {
-          success: true, data: { ...lastQuestionResults[userId], ...metadata },
+          success: true, data: { ...questionResult, ...metadata },
         });
       }
       if (phase === QuizPhase.RESULTS && finalResults?.[userId]) {

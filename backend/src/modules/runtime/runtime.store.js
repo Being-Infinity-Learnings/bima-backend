@@ -24,8 +24,8 @@
 //                                  time a new question starts)
 //   quiz:phase-deadlines         - ZSET of active quiz IDs by next deadline
 //   quiz:{id}:results            - private results for returning participants
-//   quiz:{id}:screen             - final slide after runtime cleanup
-//   quiz:{id}:viewer-link        - optional revocable public access token
+//   quiz:{id}:screen             - final standings, cached until 15 minutes after completion
+//   quiz:{id}:viewer-link        - temporary legacy link, discarded on cleanup
 //   quiz:{id}:submissions:open   - id of the question currently accepting
 //                                  answers. Set when a question opens,
 //                                  deleted the instant finishQuestion()
@@ -179,6 +179,7 @@ function keys(quizId) {
     state: `quiz:${quizId}:state`,
     results: `quiz:${quizId}:results`,
     screen: `quiz:${quizId}:screen`,
+    viewerAccess: `quiz:${quizId}:viewer-access`,
     link: `quiz:${quizId}:viewer-link`,
     leaderboard: `quiz:${quizId}:leaderboard`,
     leaderboardMeta: `quiz:${quizId}:leaderboard:meta`,
@@ -193,8 +194,9 @@ function keys(quizId) {
 
 // ---- Core state (phase/timing/current question/results) ----
 
-const FINAL_VIEW_MS = 60 * 60 * 1000;
+const STANDINGS_CACHE_MS = 15 * 60 * 1000;
 
+const PLAYER_RESULTS_MS = 60 * 60 * 1000;
 const deadlines = "quiz:phase-deadlines";
 
 // A paused worker may wake up after its lease was reassigned. Check ownership
@@ -209,6 +211,11 @@ async function overdueQuizzes() {
   return redis.zrangebyscore(deadlines, "-inf", Date.now() - 1500, "LIMIT", 0, 100);
 }
 
+function cacheStandings(client, quizId, standings, completedAt) {
+  const expiresAt = completedAt.getTime() + STANDINGS_CACHE_MS;
+  return client.set(keys(quizId).screen, JSON.stringify(standings), "PXAT", expiresAt);
+}
+
 // Store the recovery deadline and open the answer window in the same
 // commit as the phase. A crash before BullMQ.add can then be recovered.
 async function saveState(quizId, state, token = "") {
@@ -217,7 +224,7 @@ async function saveState(quizId, state, token = "") {
   const next = { ...state, version };
   const opening = state.nextAction === "finishQuestion";
   const expiresAt = state.phase === "RESULTS"
-    ? new Date(state.phaseEndsAt).getTime() + FINAL_VIEW_MS : 0;
+    ? new Date(state.phaseEndsAt).getTime() + STANDINGS_CACHE_MS : 0;
   const final = expiresAt
     ? viewerSnapshot({ ...next, phase: "COMPLETED", phaseEndsAt: null }) : null;
   await redis.eval(checkLease + `
@@ -234,12 +241,11 @@ async function saveState(quizId, state, token = "") {
     end
     if ARGV[7] ~= "0" then
       redis.call("SET", KEYS[6], ARGV[8], "PXAT", ARGV[7])
-      redis.call("PEXPIREAT", KEYS[7], ARGV[7])
     end
-  `, 7, `quiz:${quizId}:lock`, k.state, deadlines, k.submissions, k.submissionsOpen,
-  k.screen, k.link, token, version, JSON.stringify(next), state.nextDeadline ?? "",
+  `, 6, `quiz:${quizId}:lock`, k.state, deadlines, k.submissions, k.submissionsOpen,
+  k.screen, token, version, JSON.stringify(next), state.nextDeadline ?? "",
   quizId, opening ? state.currentQuestion.id : "", expiresAt,
-  final ? JSON.stringify({ ...final, expiresAt }) : "");
+  final ? JSON.stringify(final) : "");
   state.version = version;
 }
 
@@ -258,12 +264,13 @@ async function stateExists(quizId) {
 // deleting it, or when a runtime completes.
 async function deleteAll(quizId, completedState = null, token = "") {
   const { screen, link, results, ...runtimeKeys } = keys(quizId);
-  const expiresAt = completedState ? completedState.completedAt.getTime() + FINAL_VIEW_MS : 0;
+  const completedAt = completedState?.completedAt.getTime();
+  const expiresAt = completedState ? completedAt + STANDINGS_CACHE_MS : 0;
   await redis.eval(checkLease + `
     if ARGV[3] ~= "0" then
       redis.call("SET", KEYS[3], ARGV[4], "PXAT", ARGV[3])
-      redis.call("PEXPIREAT", KEYS[4], ARGV[3])
-      redis.call("SET", KEYS[5], ARGV[5], "PXAT", ARGV[3])
+      redis.call("DEL", KEYS[4])
+      redis.call("SET", KEYS[5], ARGV[5], "PXAT", ARGV[6])
     else
       redis.call("DEL", KEYS[3], KEYS[4], KEYS[5])
     end
@@ -271,12 +278,12 @@ async function deleteAll(quizId, completedState = null, token = "") {
     redis.call("DEL", unpack(KEYS, 6))
   `, 5 + Object.keys(runtimeKeys).length, `quiz:${quizId}:lock`, deadlines,
   screen, link, results, ...Object.values(runtimeKeys), token, quizId, expiresAt,
-  completedState ? JSON.stringify({ ...viewerSnapshot(completedState), expiresAt }) : "",
+  completedState ? JSON.stringify(viewerSnapshot(completedState)) : "",
   completedState ? JSON.stringify({
     version: completedState.version,
     standings: completedState.standings,
     finalResults: completedState.finalResults,
-  }) : "");
+  }) : "", completedState ? completedAt + PLAYER_RESULTS_MS : 0);
 }
 
 // Reward retries may finish after the live state is removed. Keep a small
@@ -295,7 +302,7 @@ async function saveDeferredRewards(quizId, scores, payout) {
     });
   }
   if (scores.length) {
-    await redis.multi().hset(key, entries).pexpire(key, FINAL_VIEW_MS).exec();
+    await redis.multi().hset(key, entries).pexpire(key, PLAYER_RESULTS_MS).exec();
   }
 }
 
@@ -334,15 +341,6 @@ async function joinParticipant(quizId, userId, { fullName, profileImage }) {
     profileImage ?? "",
     new Date().toISOString(),
   );
-}
-
-async function getLeaderboardEntry(quizId, userId) {
-  const raw = await redis.hget(keys(quizId).leaderboardMeta, userId);
-  return raw ? JSON.parse(raw) : null;
-}
-
-async function leaderboardSize(quizId) {
-  return redis.zcard(keys(quizId).leaderboard);
 }
 
 // Return every leaderboard entry, ranked by:
@@ -565,7 +563,8 @@ async function withLock(
 }
 
 module.exports = {
-  FINAL_VIEW_MS,
+  STANDINGS_CACHE_MS,
+  cacheStandings,
   keys,
   saveState,
   loadState,
@@ -573,8 +572,6 @@ module.exports = {
   deleteAll,
 
   joinParticipant,
-  getLeaderboardEntry,
-  leaderboardSize,
   getLeaderboard,
 
   getSubmission,

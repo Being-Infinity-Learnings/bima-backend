@@ -110,11 +110,19 @@ test("a complete quiz survives a failed payout and credits each player once", {
   assert.equal(await prisma.quizSubmission.count(), 6);
   assert.equal(await prisma.coinTransaction.count(), 0);
   assert.equal((await prisma.quiz.findUnique({ where: { id } })).status, "COMPLETED");
+  const { completedSlide, loadQuiz } = require("../src/modules/quiz/viewer.service");
+  const completed = await loadQuiz(id);
+  const pendingSlide = await completedSlide(completed);
+  assert.equal(pendingSlide.rewardsPending, true);
+  assert.ok(pendingSlide.leaderboard.every(row => row.coinsEarned === null));
   const retry = await runtimeQueue.getJob("quiz-rewards-" + id);
   assert.ok(retry);
   await prisma.$executeRawUnsafe('ALTER TABLE "CoinTransaction" DROP CONSTRAINT simulate_failure');
   await waitFor(async () => await prisma.coinTransaction.count() === 3);
   await waitFor(async () => !(await store.completedResults(id, "one")).result.rewardsPending);
+  const settled = await completedSlide(completed);
+  assert.equal(settled.rewardsPending, false);
+  assert.deepEqual((await prisma.quizViewer.findUnique({ where: { quizId: id } })).standings, settled);
   const { awardQuizCoins } = require("../src/modules/coin-reward/coin-reward.service");
   await awardQuizCoins(id, retry.data.scores, retry.data.maxPossibleScore);
   const ledger = await prisma.coinTransaction.findMany();
@@ -125,6 +133,7 @@ test("a complete quiz survives a failed payout and credits each player once", {
     const saved = await store.completedResults(id, user.id);
     assert.equal(saved.result.rewardsPending, false);
     assert.equal(saved.result.coinsEarned, amount);
+    assert.equal(settled.leaderboard.find(row => row.fullName === user.id).coinsEarned, amount);
     assert.equal(amount > 0, user.id !== "four");
   }
 });

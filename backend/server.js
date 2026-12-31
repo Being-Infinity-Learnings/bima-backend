@@ -20,6 +20,9 @@ async function start() {
   // server starts accepting connections.
   await initializeSocket(server);
 
+  require("./src/modules/quiz/viewer.service").migrateLegacyViewers()
+    .catch(error => console.error("[Viewer] Legacy import failed", error.message));
+
   server.listen(PORT, () => {
     console.log(`Server running on ${PORT}`);
     console.log(`[Config] NEED_ADMIN_APPROVAL=${appConfig.needAdminApproval}`);

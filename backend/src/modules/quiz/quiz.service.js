@@ -1,4 +1,6 @@
 const prisma = require("../../config/prisma");
+const { viewerPlayer } = require("../runtime/viewer.snapshot");
+const { invalidateViewer, persistSlide } = require("./viewer.service");
 const validationService = require("./quiz-validation.service");
 const imageService = require("../upload/image.service");
 const runtimeManager = require("../runtime/runtime.manager");
@@ -48,6 +50,7 @@ async function createQuiz(data, userId) {
       coverImageUrl: coverImageUrl ?? null,
 
       visibility: data.visibility ?? "PUBLIC",
+      streakEnabled: data.visibility !== "RESTRICTED",
 
       defaultTimer: data.defaultTimer,
 
@@ -180,11 +183,18 @@ async function updateQuiz(id, data) {
     error.statusCode = 400;
     throw error;
   }
+  
+   const coverImageUrl = await resolveCoverImageUrl(data);
+    if (coverImageUrl !== undefined) {
+    updateData.coverImageUrl = coverImageUrl;
+  }
 
   const updated = await prisma.quiz.update({
     where: { id },
     data: updateData,
   });
+
+  if (existingQuiz.status === "SCHEDULED") await invalidateViewer(id);
 
   // A DRAFT quiz has no BullMQ start job to touch. A SCHEDULED quiz does
   // — if its scheduledStartTime just changed, reschedule (cancel + add)
@@ -212,11 +222,9 @@ async function deleteQuiz(id) {
   await cancelQuizStart(id);
   await runtimeManager.destroy(id);
 
-  return prisma.quiz.delete({
-    where: {
-      id,
-    },
-  });
+  const deleted = await prisma.quiz.delete({ where: { id } });
+  await invalidateViewer(id);
+  return deleted;
 }
 
 /** Publish a quiz */
@@ -282,6 +290,7 @@ async function unpublishQuiz(id) {
 
     data: {
       status: "DRAFT",
+      viewer: { upsert: { create: {}, update: { token: null } } },
     },
   });
 
@@ -565,6 +574,8 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
       select: {
         id: true,
         title: true,
+        defaultTimer: true,
+        coinRewardsEnabled: true,
         completedAt: true,
         scheduledStartTime: true,
         _count: { select: { quizQuestions: true } },
@@ -590,39 +601,35 @@ async function getMyHistory(user, { page = 1, limit = 10 } = {}) {
     coinsByQuiz.set(txn.referenceId, txn.amount);
   }
 
-  const results = await Promise.all(
-    quizzes.map(async (quiz) => {
-      const submissions = await prisma.quizSubmission.findMany({
-        where: { quizId: quiz.id },
-        select: { userId: true, score: true },
-      });
+  const keys = quizzes.map(({ id }) => ({
+    quizId: id, avatar: viewerPlayer(id, { userId: user.id }).avatar,
+  }));
+  const rows = keys.length ? await prisma.quizViewerResult.findMany({ where: { OR: keys } }) : [];
+  const byQuiz = new Map(rows.map(row => [row.quizId, row]));
+  // Bound concurrent legacy rebuilds even on the largest history page.
+  const missing = quizzes.filter(quiz => !byQuiz.has(quiz.id));
+  for (let i = 0; i < missing.length; i += 3) {
+    await Promise.all(missing.slice(i, i + 3).map(async quiz => {
+      const board = await persistSlide(quiz);
+      const { avatar } = viewerPlayer(quiz.id, { userId: user.id });
+      const mine = board.leaderboard.find(row => row.avatar === avatar);
+      byQuiz.set(quiz.id, { ...mine, totalParticipants: board.totalParticipants });
+    }));
+  }
 
-      const totalsByUser = new Map();
-      for (const sub of submissions) {
-        totalsByUser.set(
-          sub.userId,
-          (totalsByUser.get(sub.userId) ?? 0) + sub.score,
-        );
-      }
-
-      const ranked = Array.from(totalsByUser.entries())
-        .map(([userId, score]) => ({ userId, score }))
-        .sort((a, b) => b.score - a.score);
-
-      const myIndex = ranked.findIndex((r) => r.userId === user.id);
-
-      return {
-        quizId: quiz.id,
-        title: quiz.title,
-        completedAt: quiz.completedAt ?? quiz.scheduledStartTime,
-        rank: myIndex === -1 ? null : myIndex + 1,
-        totalParticipants: ranked.length,
-        score: myIndex === -1 ? 0 : ranked[myIndex].score,
-        totalQuestions: quiz._count.quizQuestions,
-        coinsEarned: coinsByQuiz.get(quiz.id) ?? 0,
-      };
-    }),
-  );
+  const results = quizzes.map(quiz => {
+    const mine = byQuiz.get(quiz.id);
+    return {
+      quizId: quiz.id,
+      title: quiz.title,
+      completedAt: quiz.completedAt ?? quiz.scheduledStartTime,
+      rank: mine?.rank ?? null,
+      totalParticipants: mine.totalParticipants,
+      score: mine?.totalScore ?? 0,
+      totalQuestions: quiz._count.quizQuestions,
+      coinsEarned: coinsByQuiz.get(quiz.id) ?? 0,
+    };
+  });
 
   return {
     results,

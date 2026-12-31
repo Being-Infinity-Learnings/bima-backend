@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clockSample, nextTick, nextSlide, screenMode, rankMovement } from "./viewerTiming.js";
+import { clockSample, nextTick, nextSlide, canExportStandings, screenMode, rankMovement } from "./viewerTiming.js";
 
 const question = {
   number: 1, phase: "QUESTION", serverTime: 10000,
@@ -32,6 +32,19 @@ test("the podium opens with scores alone after the last question", () => {
   }
   assert.equal(screenMode({ ...last, phase: "QUESTION" }), "question");
   assert.equal(screenMode({ ...last, phase: "LEADERBOARD", number: 3 }), "scoring");
+});
+
+test("exports wait for all coin awards and accept zero as a final award", () => {
+  const pending = { ...scored, phase: "RESULTS", coinRewardsEnabled: true,
+    leaderboard: [{ rank: 1, totalScore: 900, coinsEarned: 20 }, { rank: 2, totalScore: 0, coinsEarned: null }] };
+  assert.equal(screenMode(pending), "standings");
+  assert.equal(canExportStandings(pending), false);
+  assert.equal(canExportStandings({ ...pending, coinRewardsEnabled: false }), true);
+  assert.equal(canExportStandings({ ...pending, leaderboard: [] }), false);
+  const ready = { ...pending, leaderboard: [pending.leaderboard[0], { ...pending.leaderboard[1], coinsEarned: 0 }] };
+  assert.equal(canExportStandings(ready), true);
+  assert.equal(canExportStandings({ ...ready, phase: "COMPLETED" }), true);
+  assert.equal(canExportStandings({ ...ready, phase: "LEADERBOARD" }), false);
 });
 
 test("timer uses server time, stays stable and waits for server confirmation", () => {
@@ -68,11 +81,13 @@ test("a missed reveal goes directly to final standings", () => {
   assert.equal(screenMode(nextSlide(null, results, 2000), 2000), "standings");
 });
 
-test("players travel from their previous row or the edge of the visible page", () => {
-  assert.deepEqual(rankMovement({ previousRank: 6, rank: 2 }, 0, 10), { change: 4, offset: 4 });
-  assert.deepEqual(rankMovement({ previousRank: 2, rank: 6 }, 0, 10), { change: -4, offset: -4 });
-  assert.deepEqual(rankMovement({ previousRank: 82, rank: 2 }, 0, 10), { change: 80, offset: 9 });
-  assert.deepEqual(rankMovement({ previousRank: null, rank: 1 }, 0, 10), { change: 0, offset: 0 });
+test("rank changes animate in either direction and large jumps stay bounded", () => {
+  assert.deepEqual(rankMovement({ previousRank: 6, rank: 2 }), { change: 4, offset: 4 });
+  assert.deepEqual(rankMovement({ previousRank: 2, rank: 6 }), { change: -4, offset: -4 });
+  assert.deepEqual(rankMovement({ previousRank: 82, rank: 2 }), { change: 80, offset: 10 });
+  assert.deepEqual(rankMovement({ previousRank: 2, rank: 82 }), { change: -80, offset: -10 });
+  assert.deepEqual(rankMovement({ previousRank: 102, rank: 98 }), { change: 4, offset: 4 });
+  assert.deepEqual(rankMovement({ previousRank: null, rank: 1 }), { change: 0, offset: 0 });
 });
 
 test("a slow first response accounts for transit and improves on the next clock sample", () => {
@@ -90,8 +105,8 @@ test("a slow first response accounts for transit and improves on the next clock 
   assert.equal(nextTick(0), null);
 });
 
-test("completed boards use the server expiry despite client clock skew", () => {
+test("completed boards stay open even with an old cached expiry", () => {
   const completed = nextSlide(null, { phase: "COMPLETED", expiresAt: 3610000, serverTime: 10000 }, 95000);
-  assert.equal(completed.expiresLocally, 3695000);
+  assert.equal(completed.expiresLocally, undefined);
   assert.equal(completed.deadline, null);
 });

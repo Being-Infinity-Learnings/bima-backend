@@ -195,17 +195,18 @@ export const quizCompositionApi = {
 };
 
 // Shared screens send only their capability, never a signed-in user's token.
-export async function readViewer(id, token, signal) {
+export async function readViewer(id, token, signal, checkOnly = false) {
   const shared = token !== null;
   const headers = shared
     ? { "X-Viewer-Token": token }
     : { Authorization: `Bearer ${await getToken()}` };
   const sentAt = Date.now();
   const res = await fetch(`${BASE}/quiz/${encodeURIComponent(id)}/viewer${shared ? "/public" : ""}`, {
-    headers, signal, cache: "no-store", referrerPolicy: "no-referrer",
+    method: checkOnly ? "HEAD" : "GET", headers, signal, cache: "no-store", referrerPolicy: "no-referrer",
   });
   const headersAt = Date.now();
   if (!res.ok) throw createApiError(res.status, {});
+  if (checkOnly) return null;
   const { data } = await res.json();
   return { ...data, sentAt, headersAt };
 }

@@ -4,7 +4,7 @@ const { randomUUID } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const express = require("express");
-const { voteSummary, viewerSnapshot } = require("../src/modules/runtime/viewer.snapshot");
+const { hasViewerRoster, voteSummary, viewerSnapshot } = require("../src/modules/runtime/viewer.snapshot");
 
 const question = {
   id: "q", questionText: "Pick one", questionType: "SINGLE_CORRECT",
@@ -14,6 +14,37 @@ const question = {
   ],
 };
 const quiz = { visibility: "PUBLIC", id: randomUUID(), title: "Test", scheduledStartTime: new Date(), defaultTimer: 30 };
+
+test("only final standings for reward quizzes expose coins earned, never balances", () => {
+  const state = {
+    quiz: { ...quiz, coinRewardsEnabled: true }, questions: [question],
+    phase: "QUESTION", currentQuestionIndex: 0, finishedQuestionIndex: 0,
+    viewerBoard: [{ userId: "a", rank: 1, totalScore: 850 }, { userId: "b", rank: 2, totalScore: 0 }],
+  };
+  assert.equal(viewerSnapshot(state).leaderboard[0].coinsEarned, null);
+  state.finalResults = {
+    a: { rank: 1, totalScore: 850, coinsEarned: 28, coinBonus: 5, coinBalance: 550 },
+    b: { rank: 2, totalScore: 0, coinsEarned: 0 },
+  };
+  for (const phase of ["RESULTS", "COMPLETED"]) {
+    const final = viewerSnapshot({ ...state, phase });
+    assert.equal(final.coinRewardsEnabled, true);
+    assert.deepEqual(final.leaderboard.map(row => row.coinsEarned), [28, 0]);
+    assert.doesNotMatch(JSON.stringify(final), /coinBalance|coinBonus/);
+    const disabled = viewerSnapshot({ ...state, phase, quiz: { ...quiz, coinRewardsEnabled: false } });
+    assert.equal(disabled.coinRewardsEnabled, false);
+    assert.ok(disabled.leaderboard.every(row => !("coinsEarned" in row)));
+  }
+  assert.equal(viewerSnapshot({ ...state, phase: "LEADERBOARD" }).leaderboard[0].coinsEarned, undefined);
+});
+
+test("incomplete and duplicate rosters cannot be archived as final results", () => {
+  const scores = { one: { rank: 1 }, two: { rank: 2 } };
+  const first = { userId: "one" };
+  assert.equal(hasViewerRoster([first], scores), false);
+  assert.equal(hasViewerRoster([first, first], scores), false);
+  assert.equal(hasViewerRoster([first, { userId: "two" }], scores), true);
+});
 
 test("no future content or stale answers during voting, even after an expired timer", () => {
   const state = {
@@ -43,25 +74,38 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   const { redis, stub } = await require("./viewerFixture")(t);
   const saved = [];
   let completedAt;
+  let quizReads = 0;
   const deletedId = randomUUID();
+  const quizViewer = require("./viewerDatabase")();
+  const lookup = t.mock.method(quizViewer, "findUnique");
   stub("config/prisma", {
+    quizViewer,
+    coinTransaction: {
+      findMany: async () => [{ userId: "1", amount: 24 }],
+    },
     user: {
       findUnique: async ({ where: { firebaseUid } }) => firebaseUid === "missing" ? null : {
+        id: firebaseUid === "STUDENT" ? "1" : firebaseUid,
         role: firebaseUid === "blocked" ? "ADMIN" : firebaseUid, blocked: firebaseUid === "blocked",
       },
     },
     quiz: {
-      findFirst: async ({ where }) => {
-        if (where.status === "COMPLETED") {
-          return completedAt > where.completedAt.gt ? { ...quiz, completedAt } : null;
-        }
-        return completedAt ? null : quiz;
+      findFirst: async ({ where, select }) => {
+        quizReads++;
+        if (where.id !== quiz.id) return null;
+        if (where.status === "COMPLETED" && !completedAt) return null;
+        if (where.submissions && !saved.some(row => row.userId === where.submissions.some.userId)) return null;
+        assert.deepEqual(select.viewer, { select: { token: true } });
+        const viewer = quizViewer.rows.get(quiz.id);
+        return { ...quiz, completedAt, status: completedAt ? "COMPLETED" : "LIVE",
+          viewer: viewer ? { token: viewer.token } : null };
       },
       update: async ({ where, data }) => {
         if (where.id === deletedId) {
           await redis.del(store.keys(deletedId).state);
           throw Object.assign(new Error("Quiz deleted"), { code: "P2025" });
         }
+        if (data.viewer) await quizViewer.upsert({ where: { quizId: where.id }, ...data.viewer.upsert });
         completedAt = data.completedAt;
       },
     },
@@ -119,6 +163,11 @@ test("admin and shared screens follow a real Redis runtime without joining", {
     }
   }
   assert.equal((await fetchSlide(admin, "")).status, 200);
+  const original = (await (await fetchSlide(admin, "/link", "POST")).json()).data.token;
+  const old = { "X-Viewer-Token": original };
+  assert.equal((await fetchSlide(old)).status, 200);
+  await fetchSlide(admin, "/link", "DELETE");
+  assert.equal((await fetchSlide(old)).status, 404);
   const { data } = await (await fetchSlide(admin, "/link", "POST")).json();
   const headers = { "X-Viewer-Token": data.token };
   assert.equal((await fetchSlide(headers, "")).status, 401);
@@ -130,6 +179,8 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal((await fetch(detail, { headers })).status, 401);
   assert.equal((await fetch(mine, { headers })).status, 401);
   const student = { Authorization: "Bearer STUDENT" };
+  const mobile = headers => fetch(new URL("/quiz/my/" + quiz.id + "/leaderboard", base), { headers });
+  assert.equal((await mobile(student)).status, 404);
   assert.equal((await fetch(mine, { headers: student })).status, 200);
   assert.equal((await fetch(detail, { headers: student })).status, 403);
   assert.equal((await fetch(detail, { headers: { Authorization: "Bearer AUTHOR" } })).status, 200);
@@ -140,7 +191,11 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   await manager.create({ quiz, questions: ["q", "q2", "q3", "q4"].map(id => ({ ...question, id })), currentQuestionIndex: -1, phase: "WAITING" });
   const run = fn => manager.withEngine(quiz.id, fn);
   await run(engine => engine.enterLobby());
+  const beforePoll = quizReads;
   const lobby = await watch();
+  await watch();
+  assert.equal(quizReads, beforePoll);
+  assert.equal((await fetchSlide(headers, "/public", "HEAD")).status, 204);
   assert.equal(lobby.connected, 0);
   assert.deepEqual(lobby.players, []);
   for (const view of [lobby, (await (await fetchSlide(admin, "")).json()).data]) {
@@ -247,6 +302,13 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal(top.data.totalParticipants, 12);
   assert.equal(result.data.correct, true);
   assert.equal(result.data.totalScore, reveal.leaderboard.find(row => row.fullName === "Player 0").totalScore);
+  // A worker without stored per-player results must still restore a reconnect.
+  const round = await store.loadState(quiz.id);
+  await redis.set(store.keys(quiz.id).state, JSON.stringify({ ...round, lastQuestionResults: null }));
+  const fallbackResult = once(players[0], "questionResults");
+  players[0].emit("joinQuiz", { quizId: quiz.id });
+  assert.deepEqual((await fallbackResult)[0].data, result.data);
+  await redis.set(store.keys(quiz.id).state, JSON.stringify(round));
   const board = await watch();
   assert.deepEqual(board.leaderboard, reveal.leaderboard);
   assert.equal(board.endsAt, playerState.phaseEndsAt);
@@ -296,8 +358,6 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   const k = store.keys(quiz.id);
   // Even a request in the middle of teardown can read the archived ranks.
   const finalState = await store.loadState(quiz.id);
-  // Simulate a worker that only writes player results and live runtime keys.
-  await redis.del(k.screen);
   assert.deepEqual((await watch()).leaderboard, firstFinal.leaderboard);
   assert.deepEqual(JSON.parse(await redis.get(k.screen)).leaderboard, firstFinal.leaderboard);
   assert.deepEqual(finalState.viewerBoard, last.viewerBoard);
@@ -314,6 +374,7 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.equal(duringCleanup.phase, "COMPLETED");
   assert.equal(duringCleanup.leaderboard.length, 12);
   await redis.set(k.state, runtime);
+  lookup.mock.resetCalls();
   await run(engine => engine.complete());
   players[0].emit("joinQuiz", { quizId: quiz.id });
   const [recoveredFinal] = await once(players[0], "finalResults");
@@ -326,11 +387,47 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   assert.deepEqual(slide.leaderboard, duringCleanup.leaderboard);
   assert.deepEqual(slide.leaderboard, firstFinal.leaderboard);
   assert.deepEqual((await (await fetchSlide(admin, "")).json()).data.leaderboard, slide.leaderboard);
-  for (const key of [k.screen, k.link]) {
-    const ttl = await redis.pttl(key);
-    assert.ok(ttl > 3590000 && ttl <= 3600000);
-    assert.ok(Math.abs(Date.now() + ttl - slide.expiresAt) < 1000);
+  assert.equal(await redis.exists(k.state, k.link), 0);
+  const ttl = await redis.pttl(k.screen);
+  assert.ok(ttl > 895000 && ttl <= 900000);
+  assert.ok(Math.abs(Date.now() + ttl - completedAt.getTime() - 900000) < 1000);
+  assert.deepEqual(JSON.parse(await redis.get(k.screen)).leaderboard, slide.leaderboard);
+  assert.equal((await mobile(student)).status, 200);
+  assert.equal((await fetchSlide({ "X-Viewer-Token": "x".repeat(43) })).status, 404);
+  assert.equal(lookup.mock.callCount(), 0);
+  for (const damaged of ["{", JSON.stringify({ ...slide, leaderboard: slide.leaderboard.slice(0, 2) })]) {
+    await redis.set(k.screen, damaged);
+    assert.deepEqual((await watch()).leaderboard, slide.leaderboard);
+    assert.deepEqual(JSON.parse(await redis.get(k.screen)).leaderboard, slide.leaderboard);
   }
+  lookup.mock.resetCalls();
+  // An eviction 14 minutes in cannot extend the cache beyond minute 15.
+  await redis.del(k.viewerAccess);
+  completedAt = new Date(Date.now() - 14 * 60000);
+  await redis.del(k.screen);
+  assert.deepEqual((await watch()).leaderboard, slide.leaderboard);
+  assert.equal(lookup.mock.callCount(), 1);
+  const remaining = await redis.pttl(k.screen);
+  assert.ok(remaining > 55000 && remaining <= 60000);
+  await watch();
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.ok(await redis.pttl(k.screen) <= remaining);
+  await redis.pexpire(k.screen, 1);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(slide.expiresAt, undefined);
+  assert.equal(quizViewer.rows.get(quiz.id).token, data.token);
+  await redis.del(k.viewerAccess);
+  completedAt = new Date(Date.now() - 365 * 86400000);
+  assert.deepEqual((await watch()).leaderboard, slide.leaderboard);
+  assert.equal((await mobile(headers)).status, 401);
+  assert.equal((await mobile({ Authorization: "Bearer outsider" })).status, 404);
+  const mobileResult = (await (await mobile(student)).json()).data;
+  assert.deepEqual(mobileResult.podium, slide.leaderboard.slice(0, 3));
+  assert.deepEqual(mobileResult.leaderboard, slide.leaderboard);
+  assert.equal(mobileResult.totalParticipants, 12);
+  assert.equal(mobileResult.token, undefined);
+  assert.equal(await redis.exists(k.screen), 0);
+  assert.equal(lookup.mock.callCount(), 3);
   assert.ok(slide.leaderboard[0].totalScore > 0);
   for (const row of slide.leaderboard) {
     const id = row.fullName.split(" ")[1];
@@ -351,27 +448,58 @@ test("admin and shared screens follow a real Redis runtime without joining", {
   const sameNames = viewerSnapshot({ ...engine.runtime, questions: [], phase: "RESULTS" });
   assert.notEqual(sameNames.leaderboard[0].avatar, sameNames.leaderboard[1].avatar);
   assert.equal(await manager.exists(quiz.id), false);
-  // A fresh viewer can still recover scores when the entire slide is gone.
+  // Import legacy records, then clear the cache. Revocation must survive another import.
+  const { migrateLegacyViewers } = require("../src/modules/quiz/viewer.service");
+  await redis.del(k.viewerAccess);
+  quizViewer.rows.clear();
+  await redis.set(k.link, data.token);
+  await redis.set(k.screen, JSON.stringify({ ...slide, expiresAt: Date.now() + 10000 }));
+  await migrateLegacyViewers();
   await redis.del(k.screen);
-  const fallback = await watch();
-  assert.equal(fallback.phase, "COMPLETED");
-  assert.equal(fallback.expiresAt, slide.expiresAt);
-  assert.equal(fallback.leaderboard.length, 3);
-  assert.equal(fallback.leaderboard[0].fullName, "Player 1");
-  for (const row of fallback.leaderboard) {
-    assert.equal(row.totalScore, slide.leaderboard.find(r => r.avatar === row.avatar).totalScore);
-    assert.equal(row.userId, undefined);
-  }
-  assert.deepEqual((await (await fetchSlide(admin, "")).json()).data.leaderboard, fallback.leaderboard);
+  assert.equal((await fetchSlide(headers)).status, 404);
+  const imported = (await (await fetchSlide(admin, "")).json()).data;
+  assert.deepEqual(imported.leaderboard, slide.leaderboard);
+  assert.equal(imported.expiresAt, undefined);
+  assert.equal(quizViewer.rows.get(quiz.id).token, undefined);
   await fetchSlide(admin, "/link", "DELETE");
+  await migrateLegacyViewers();
   assert.equal((await fetchSlide(headers)).status, 404);
   assert.equal((await fetchSlide(admin, "")).status, 200);
+  const replacement = (await (await fetchSlide(admin, "/link", "POST")).json()).data.token;
+  assert.notEqual(replacement, data.token);
+  assert.equal((await fetchSlide(headers)).status, 404);
+  assert.equal((await fetchSlide({ "X-Viewer-Token": replacement })).status, 200);
+
+  await fetchSlide(admin, "/link", "DELETE");
+  assert.equal((await fetchSlide({ "X-Viewer-Token": replacement }, "/public", "HEAD")).status, 404);
+
+  // With only historical answers left, recover and save the leaderboard once.
+  await redis.del(k.viewerAccess);
+  quizViewer.rows.clear();
+  await redis.del(k.link);
+  const fallback = (await (await fetchSlide(admin, "")).json()).data;
+  assert.equal(fallback.phase, "COMPLETED");
+  assert.equal(fallback.leaderboard.length, 3);
+  assert.equal(fallback.leaderboard[0].fullName, "Player 1");
+  assert.deepEqual(quizViewer.rows.get(quiz.id).standings.leaderboard, fallback.leaderboard);
+  assert.equal((await fetchSlide(headers)).status, 404);
+
+  // A cached roster can include players who never submitted an answer.
+  const { completedSlide } = require("../src/modules/quiz/viewer.service");
+  const rewardQuiz = { ...quiz, coinRewardsEnabled: true, completedAt: new Date() };
+  quizViewer.rows.set(quiz.id, { token: replacement });
+  await redis.set(k.screen, JSON.stringify({
+    phase: "COMPLETED", title: quiz.title, totalParticipants: 12, leaderboard: slide.leaderboard,
+  }));
+  const upgraded = await completedSlide(rewardQuiz);
+  assert.deepEqual(upgraded.leaderboard, slide.leaderboard.map(row => ({
+    ...row, coinsEarned: row.fullName === "Player 1" ? 24 : 0,
+  })));
+  assert.equal(quizViewer.rows.get(quiz.id).token, replacement);
+  await redis.del(k.viewerAccess);
+  const shared = (await (await fetchSlide({ "X-Viewer-Token": replacement })).json()).data;
+  assert.ok(shared.leaderboard.every(row => !("coinsEarned" in row)));
+  assert.ok((await (await fetchSlide(admin, "")).json()).data.leaderboard.every(row => Number.isInteger(row.coinsEarned)));
   await redis.del(k.screen);
-  completedAt = new Date(Date.now() - store.FINAL_VIEW_MS - 1000);
-  assert.equal((await fetchSlide(admin, "")).status, 404);
-  await redis.set(k.link, data.token, "PX", 50);
-  assert.equal((await fetchSlide(headers)).status, 404);
-  await redis.pexpire(k.screen, 50);
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal((await fetchSlide(headers)).status, 404);
+  assert.deepEqual(await completedSlide(rewardQuiz), upgraded);
 });

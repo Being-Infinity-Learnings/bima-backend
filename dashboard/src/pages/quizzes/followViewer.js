@@ -2,7 +2,7 @@ import { clockSample } from "./viewerTiming.js";
 
 // Fetch the latest state on every read. A suspended tab or a lost response
 // can skip a poll without losing the next round's transition.
-export function followViewer({ read, onUpdate, onError }) {
+export function followViewer({ read, onUpdate, onError, onConnected }) {
   let timer;
   let current;
   let latestVersion = -1;
@@ -10,8 +10,10 @@ export function followViewer({ read, onUpdate, onError }) {
   let expiredSince;
   let stopped = false;
 
+  let completed = false;
+
   function refresh() {
-    if (stopped) return;
+    if (stopped || document.hidden) return;
     clearTimeout(timer);
     current?.abort();
     const request = new AbortController();
@@ -23,24 +25,35 @@ export function followViewer({ read, onUpdate, onError }) {
       timeout = Math.min(timeout * 2, 15000);
       onError(false);
       refresh();
-    }, timeout);
+    }, completed ? 10000 : timeout);
 
-    read(request.signal).then(data => {
+    read(request.signal, completed).then(data => {
       if (stopped || request.signal.aborted) return;
       const received = Date.now();
       clearTimeout(timer);
       timeout = Math.max(3000, (received - started) * 1.5);
+      if (!data) {
+        onConnected?.();
+        timer = setTimeout(refresh, 10000);
+        return;
+      }
       if (data.version < latestVersion ||
           (latestVersion >= 0 && data.phase === "WAITING" && data.version == null)) {
         timer = setTimeout(refresh, 250);
         return;
       }
       latestVersion = data.version ?? latestVersion;
-      const interval = data.phase === "COMPLETED" ? 10000
-        : data.phase === "WAITING" ? 1000 : 500;
+      // Keep fetching the full slide until the final coin amounts arrive.
+      completed = data.phase === "COMPLETED" && !data.rewardsPending;
+      if (data.phase === "COMPLETED") {
+        onUpdate(data, received);
+        timer = setTimeout(refresh, 10000);
+        return;
+      }
+      const interval = data.phase === "WAITING" ? 1000 : 500;
       const serverNow = received + clockSample(data, received).offset;
       const untilEnd = Date.parse(data.endsAt) - serverNow;
-      if (untilEnd <= 0 && data.phase !== "COMPLETED") {
+      if (untilEnd <= 0) {
         expiredSince ??= received;
         if (received - expiredSince >= 1500) {
           onError(false, true);
@@ -61,12 +74,15 @@ export function followViewer({ read, onUpdate, onError }) {
       const denied = [401, 403, 404].includes(error.status);
       onError(denied);
       if (denied) stop();
-      else timer = setTimeout(refresh, 500);
+      else timer = setTimeout(refresh, completed ? 10000 : 500);
     });
   }
 
   function resume() {
-    if (!document.hidden) refresh();
+    if (!document.hidden) {
+      completed = false;
+      refresh();
+    }
   }
 
   function stop() {
