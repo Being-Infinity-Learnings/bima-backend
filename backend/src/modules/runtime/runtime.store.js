@@ -22,13 +22,15 @@
 //   quiz:{id}:submissions        - HASH, field=userId, value=JSON submission
 //                                  (current question only; cleared each
 //                                  time a new question starts)
+//   quiz:phase-deadlines         - ZSET of active quiz IDs by next deadline
+//   quiz:{id}:results            - private results for returning participants
 //   quiz:{id}:screen             - final standings, cached until 15 minutes after completion
 //   quiz:{id}:viewer-link        - temporary legacy link, discarded on cleanup
 //   quiz:{id}:submissions:open   - id of the question currently accepting
 //                                  answers. Set when a question opens,
 //                                  deleted the instant finishQuestion()
 //                                  starts closing it out. See
-//                                  openSubmissions()/closeSubmissions() and
+//                                  saveState()/closeSubmissions() and
 //                                  SUBMIT_SCRIPT below for why this is what
 //                                  lets submitAnswer() run without the
 //                                  per-quiz lock.
@@ -100,7 +102,7 @@ end
 // mode "score": updates the leaderboard — the normal case, every question
 // except the last. mode "buffer": only stores the submission, no
 // leaderboard write — the last question, where scoring is deferred to
-// finalizeLastQuestion() so the top-10 finishing bonus can be applied
+// scoreQuestion() so the top-10 finishing bonus can be applied
 // first (unchanged from before this change).
 //
 // Returns -2 (ARGV[8] isn't the open question — nothing written), -1 (ARGV[1]
@@ -175,6 +177,7 @@ const COMPOSITE_MULTIPLIER = 1e13; // aggregateTimeMs is always << this
 function keys(quizId) {
   return {
     state: `quiz:${quizId}:state`,
+    results: `quiz:${quizId}:results`,
     screen: `quiz:${quizId}:screen`,
     viewerAccess: `quiz:${quizId}:viewer-access`,
     link: `quiz:${quizId}:viewer-link`,
@@ -189,38 +192,61 @@ function keys(quizId) {
   };
 }
 
-function compositeScore(score, aggregateTimeMs) {
-  return score * COMPOSITE_MULTIPLIER - aggregateTimeMs;
-}
-
 // ---- Core state (phase/timing/current question/results) ----
 
 const STANDINGS_CACHE_MS = 15 * 60 * 1000;
+
+const PLAYER_RESULTS_MS = 60 * 60 * 1000;
+const deadlines = "quiz:phase-deadlines";
+
+// A paused worker may wake up after its lease was reassigned. Check ownership
+// in the same Redis command as each destructive phase write.
+const checkLease = `
+if ARGV[1] ~= "" and redis.call("GET", KEYS[1]) ~= ARGV[1] then
+  return redis.error_reply("Runtime lock lost")
+end
+`;
+
+async function overdueQuizzes() {
+  return redis.zrangebyscore(deadlines, "-inf", Date.now() - 1500, "LIMIT", 0, 100);
+}
 
 function cacheStandings(client, quizId, standings, completedAt) {
   const expiresAt = completedAt.getTime() + STANDINGS_CACHE_MS;
   return client.set(keys(quizId).screen, JSON.stringify(standings), "PXAT", expiresAt);
 }
 
-// Every save bumps a version counter on the state itself. This is what
-// lets joinQuiz/disconnect broadcast to the room WITHOUT holding the
-// per-quiz lock (see runtime.manager.js's broadcastIfCurrent) — they can
-// check "has this changed since I read it?" right before emitting,
-// instead of needing a lock to guarantee they never race a phase
-// transition's own (still-locked) save+broadcast.
-async function saveState(quizId, state) {
-  state.version = (state.version || 0) + 1;
+// Store the recovery deadline and open the answer window in the same
+// commit as the phase. A crash before BullMQ.add can then be recovered.
+async function saveState(quizId, state, token = "") {
   const k = keys(quizId);
-  if (state.phase === "RESULTS") {
-    // Persist the actual rankings before teardown, including non-submitters
-    // and tie-breaks that cannot be reconstructed from submitted answers.
-    const transaction = redis.multi().set(k.state, JSON.stringify(state));
-    const final = viewerSnapshot({ ...state, phase: "COMPLETED", phaseEndsAt: null });
-    cacheStandings(transaction, quizId, final, new Date(state.phaseEndsAt));
-    await transaction.exec();
-    return;
-  }
-  await redis.set(k.state, JSON.stringify(state));
+  const version = (state.version || 0) + 1;
+  const next = { ...state, version };
+  const opening = state.nextAction === "finishQuestion";
+  const expiresAt = state.phase === "RESULTS"
+    ? new Date(state.phaseEndsAt).getTime() + STANDINGS_CACHE_MS : 0;
+  const final = expiresAt
+    ? viewerSnapshot({ ...next, phase: "COMPLETED", phaseEndsAt: null }) : null;
+  await redis.eval(checkLease + `
+    if ARGV[2] == "1" then
+      if redis.call("EXISTS", KEYS[2]) == 1 then return redis.error_reply("Runtime already initialized") end
+    elseif redis.call("EXISTS", KEYS[2]) == 0 then
+      return redis.error_reply("Runtime removed")
+    end
+    redis.call("SET", KEYS[2], ARGV[3])
+    if ARGV[4] ~= "" then redis.call("ZADD", KEYS[3], ARGV[4], ARGV[5]) end
+    if ARGV[6] ~= "" then
+      redis.call("DEL", KEYS[4])
+      redis.call("SET", KEYS[5], ARGV[6], "PXAT", ARGV[4])
+    end
+    if ARGV[7] ~= "0" then
+      redis.call("SET", KEYS[6], ARGV[8], "PXAT", ARGV[7])
+    end
+  `, 6, `quiz:${quizId}:lock`, k.state, deadlines, k.submissions, k.submissionsOpen,
+  k.screen, token, version, JSON.stringify(next), state.nextDeadline ?? "",
+  quizId, opening ? state.currentQuestion.id : "", expiresAt,
+  final ? JSON.stringify(final) : "");
+  state.version = version;
 }
 
 async function loadState(quizId) {
@@ -233,29 +259,65 @@ async function stateExists(quizId) {
   return exists === 1;
 }
 
-// On completion keep only the committed standings, with expiry anchored to
-// the actual completion time. Deletion and unpublishing clear every key.
-async function deleteAll(quizId, completed = null) {
-  const k = keys(quizId);
-  const transaction = redis.multi();
-  if (completed) {
-    cacheStandings(transaction, quizId, completed.standings, completed.completedAt);
-  } else {
-    transaction.del(k.screen);
+// Remove every key associated with a quiz's runtime (state, leaderboard,
+// submissions, connected users). Called when moving a quiz back to DRAFT,
+// deleting it, or when a runtime completes.
+async function deleteAll(quizId, completedState = null, token = "") {
+  const { screen, link, results, ...runtimeKeys } = keys(quizId);
+  const completedAt = completedState?.completedAt.getTime();
+  const expiresAt = completedState ? completedAt + STANDINGS_CACHE_MS : 0;
+  await redis.eval(checkLease + `
+    if ARGV[3] ~= "0" then
+      redis.call("SET", KEYS[3], ARGV[4], "PXAT", ARGV[3])
+      redis.call("DEL", KEYS[4])
+      redis.call("SET", KEYS[5], ARGV[5], "PXAT", ARGV[6])
+    else
+      redis.call("DEL", KEYS[3], KEYS[4], KEYS[5])
+    end
+    redis.call("ZREM", KEYS[2], ARGV[2])
+    redis.call("DEL", unpack(KEYS, 6))
+  `, 5 + Object.keys(runtimeKeys).length, `quiz:${quizId}:lock`, deadlines,
+  screen, link, results, ...Object.values(runtimeKeys), token, quizId, expiresAt,
+  completedState ? JSON.stringify(viewerSnapshot(completedState)) : "",
+  completedState ? JSON.stringify({
+    version: completedState.version,
+    standings: completedState.standings,
+    finalResults: completedState.finalResults,
+  }) : "", completedState ? completedAt + PLAYER_RESULTS_MS : 0);
+}
+
+// Reward retries may finish after the live state is removed. Keep a small
+// overlay for reconnects, without rewriting a potentially newer phase.
+async function saveDeferredRewards(quizId, scores, payout) {
+  const key = `quiz:${quizId}:deferred-rewards`;
+  const rewards = new Map(payout?.rewards?.map(row => [row.userId, row]));
+  const entries = {};
+  for (const { userId } of scores) {
+    const reward = rewards.get(userId);
+    entries[userId] = JSON.stringify({
+      rewardsPending: false,
+      coinsEarned: reward?.totalCoins ?? 0,
+      coinBonus: reward?.bonus ?? 0,
+      coinBalance: payout?.balances?.get(userId) ?? null,
+    });
   }
-  await transaction.del(
-    k.viewerAccess,
-    k.link,
-    k.state,
-    k.leaderboard,
-    k.leaderboardMeta,
-    k.submissions,
-    k.submissionsOpen,
-    k.scoredQuestion,
-    k.connected,
-    k.arrivals,
-    k.arrivalSequence,
-  ).exec();
+  if (scores.length) {
+    await redis.multi().hset(key, entries).pexpire(key, PLAYER_RESULTS_MS).exec();
+  }
+}
+
+async function resolveRewards(quizId, userId, result) {
+  if (!result.rewardsPending) return result;
+  const payout = await redis.hget(`quiz:${quizId}:deferred-rewards`, userId);
+  return payout ? { ...result, ...JSON.parse(payout) } : result;
+}
+
+async function completedResults(quizId, userId) {
+  const raw = await redis.get(keys(quizId).results);
+  if (!raw) return null;
+  const { version, standings, finalResults } = JSON.parse(raw);
+  if (!finalResults?.[userId]) return null;
+  return { version, standings, result: await resolveRewards(quizId, userId, finalResults[userId]) };
 }
 
 // ---- Leaderboard ----
@@ -279,45 +341,6 @@ async function joinParticipant(quizId, userId, { fullName, profileImage }) {
     profileImage ?? "",
     new Date().toISOString(),
   );
-}
-
-// Add a score delta and an aggregate-time delta to a user's leaderboard
-// entry, creating the entry with defaults if it doesn't exist yet.
-// Returns the entry's new total score.
-async function updateLeaderboard(
-  quizId,
-  userId,
-  scoreDelta,
-  aggregateTimeDeltaMs = 0,
-) {
-  const k = keys(quizId);
-
-  const raw = await redis.hget(k.leaderboardMeta, userId);
-  const entry = raw
-    ? JSON.parse(raw)
-    : {
-        score: 0,
-        aggregateTimeMs: 0,
-        joinedAt: new Date().toISOString(),
-        fullName: "",
-        profileImage: null,
-      };
-
-  entry.score += scoreDelta;
-  entry.aggregateTimeMs += aggregateTimeDeltaMs;
-
-  await redis.hset(k.leaderboardMeta, userId, JSON.stringify(entry));
-  await redis.zadd(
-    k.leaderboard,
-    compositeScore(entry.score, entry.aggregateTimeMs),
-    userId,
-  );
-
-  return entry.score;
-}
-
-async function getLeaderboardUserIds(quizId) {
-  return redis.zrange(keys(quizId).leaderboard, 0, -1);
 }
 
 // Return every leaderboard entry, ranked by:
@@ -360,22 +383,9 @@ async function getLeaderboard(quizId) {
 
 // ---- Submissions (current question only) ----
 
-async function setSubmission(quizId, userId, submission) {
-  await redis.hset(
-    keys(quizId).submissions,
-    userId,
-    JSON.stringify(submission),
-  );
-}
-
 async function getSubmission(quizId, userId) {
   const raw = await redis.hget(keys(quizId).submissions, userId);
   return raw ? JSON.parse(raw) : null;
-}
-
-async function hasSubmission(quizId, userId) {
-  const exists = await redis.hexists(keys(quizId).submissions, userId);
-  return exists === 1;
 }
 
 async function getAllSubmissions(quizId) {
@@ -390,39 +400,55 @@ async function submissionsCount(quizId) {
   return redis.hlen(keys(quizId).submissions);
 }
 
-// Called when a new question opens (enterQuestion) — clears last
-// question's buffered submissions and opens submissions for `questionId`
-// only, in one MULTI so no submission can land between the two.
-async function openSubmissions(quizId, questionId) {
+async function closeSubmissions(quizId, token = "") {
+  await redis.eval(checkLease + 'return redis.call("DEL", KEYS[2])', 2,
+    `quiz:${quizId}:lock`, keys(quizId).submissionsOpen, token);
+}
+
+// Apply missing time, buffered final scores and finishing bonuses together.
+// A retry after a lost Redis response sees the marker and does no work.
+async function scoreQuestion(quizId, questionId, duration, last, token = "") {
   const k = keys(quizId);
-  await redis
-    .multi()
-    .del(k.submissions)
-    .set(k.submissionsOpen, questionId)
-    .exec();
+  await redis.eval(checkLease + `
+    if redis.call("GET", KEYS[2]) == ARGV[2] then return end
+    local duration = tonumber(ARGV[3])
+    local last = ARGV[4] == "1"
+    local ranked = {}
+    for _, id in ipairs(redis.call("ZREVRANGE", KEYS[3], 0, -1)) do
+      local raw = redis.call("HGET", KEYS[5], id)
+      if last or not raw then
+        local entry = cjson.decode(redis.call("HGET", KEYS[4], id))
+        local answer = raw and cjson.decode(raw)
+        entry.score = entry.score + (answer and answer.score or 0)
+        entry.aggregateTimeMs = entry.aggregateTimeMs +
+          (answer and answer.correct and answer.elapsedMs or duration)
+        table.insert(ranked, {id=id, entry=entry, answer=answer})
+      end
+    end
+    if last then
+      table.sort(ranked, function(a, b)
+        local x, y = a.entry, b.entry
+        if x.score ~= y.score then return x.score > y.score end
+        if x.aggregateTimeMs ~= y.aggregateTimeMs then return x.aggregateTimeMs < y.aggregateTimeMs end
+        if x.joinedAt ~= y.joinedAt then return x.joinedAt < y.joinedAt end
+        return a.id > b.id
+      end)
+    end
+    for rank, row in ipairs(ranked) do
+      local entry = row.entry
+      if last and rank <= 10 and row.answer then
+        entry.score = entry.score + 11 - rank
+        row.answer.score = row.answer.score + 11 - rank
+        redis.call("HSET", KEYS[5], row.id, cjson.encode(row.answer))
+      end
+      redis.call("HSET", KEYS[4], row.id, cjson.encode(entry))
+      redis.call("ZADD", KEYS[3], entry.score * tonumber(ARGV[5]) - entry.aggregateTimeMs, row.id)
+    end
+    redis.call("SET", KEYS[2], ARGV[2])
+  `, 5, `quiz:${quizId}:lock`, k.scoredQuestion, k.leaderboard, k.leaderboardMeta,
+  k.submissions, token, questionId, duration, last ? 1 : 0, COMPOSITE_MULTIPLIER);
 }
 
-// Called once, as the very first thing finishQuestion() does — see
-// SUBMIT_SCRIPT's comment above for why this ordering is what makes
-// submitAnswer() safe without the per-quiz lock. Idempotent: deleting an
-// already-deleted key is harmless, which matters if finishQuestion ever
-// runs more than once for the same question (e.g. a retried job).
-async function closeSubmissions(quizId) {
-  await redis.del(keys(quizId).submissionsOpen);
-}
-
-// The end-of-question leaderboard updates in finishQuestion() aren't
-// idempotent (they ADD time/score), so finishQuestion() records which
-// question it has already applied them for and skips them on a retry.
-async function isQuestionScored(quizId, questionId) {
-  return (await redis.get(keys(quizId).scoredQuestion)) === questionId;
-}
-
-async function markQuestionScored(quizId, questionId) {
-  await redis.set(keys(quizId).scoredQuestion, questionId);
-}
-
-// See SUBMIT_SCRIPT above for exactly what this does atomically.
 async function recordSubmission(
   quizId,
   userId,
@@ -520,9 +546,18 @@ async function withLock(
     throw new Error("Could not acquire runtime lock, please retry.");
   }
 
+  const renewal = setInterval(async () => {
+    try {
+      await lockRedis.eval(checkLease + 'return redis.call("PEXPIRE", KEYS[1], ARGV[2])',
+        1, lockKey, token, ttlMs);
+    } catch (error) {
+      console.error("[quiz-runtime] lock renewal failed", quizId, error.message);
+    }
+  }, Math.max(1, Math.floor(ttlMs / 3)));
   try {
-    return await fn();
+    return await fn(token);
   } finally {
+    clearInterval(renewal);
     await lockRedis.eval(RELEASE_SCRIPT, 1, lockKey, token);
   }
 }
@@ -537,19 +572,17 @@ module.exports = {
   deleteAll,
 
   joinParticipant,
-  updateLeaderboard,
-  getLeaderboardUserIds,
   getLeaderboard,
 
-  setSubmission,
   getSubmission,
-  hasSubmission,
   getAllSubmissions,
   submissionsCount,
-  openSubmissions,
+  overdueQuizzes,
+  completedResults,
+  saveDeferredRewards,
+  resolveRewards,
   closeSubmissions,
-  isQuestionScored,
-  markQuestionScored,
+  scoreQuestion,
   recordSubmission,
 
   removeConnected,

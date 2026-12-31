@@ -29,10 +29,13 @@
 const { Worker } = require("bullmq");
 const redis = require("../../config/redis");
 
+const { awardQuizCoins } = require("../coin-reward/coin-reward.service");
 const loader = require("./runtime.loader");
 const manager = require("./runtime.manager");
 const store = require("./runtime.store");
-const RuntimeEngine = require("./runtime.engine");
+const phaseActions = new Set([
+  "enterQuestion", "finishQuestion", "enterLeaderboard", "enterResults", "complete",
+]);
 
 const QUEUE_NAME = "quiz-runtime";
 
@@ -68,8 +71,8 @@ async function handleStartQuiz(quizId) {
   await manager.start(quizId);
 }
 
-async function handlePhaseAction(quizId, action, questionIndex) {
-  if (typeof RuntimeEngine.prototype[action] !== "function") {
+async function handlePhaseAction(quizId, action, questionIndex, version) {
+  if (!phaseActions.has(action)) {
     throw new Error(`Unknown runtime action: ${action}`);
   }
 
@@ -83,8 +86,13 @@ async function handlePhaseAction(quizId, action, questionIndex) {
   // double-advance the phase or double-apply the finishing bonus. Only
   // phase jobs take this lock (submissions and joins don't), so it orders
   // phase jobs against each other, not against submissions.
-  await store.withLock(quizId, () =>
+  await store.withLock(quizId, token =>
     manager.withEngine(quizId, (engine) => {
+      const state = engine.runtime;
+      if ((version != null && state.version !== version) ||
+          (state.nextAction && state.nextAction !== action)) {
+        return;
+      }
       // The job was scheduled for a question the quiz has since moved past
       // (e.g. a job that was already active when a newer phase cancelled
       // it). Running it now would act on the wrong question. Jobs queued
@@ -93,7 +101,6 @@ async function handlePhaseAction(quizId, action, questionIndex) {
         questionIndex !== undefined &&
         questionIndex !== engine.runtime.currentQuestionIndex
       ) {
-        engine._dirty = false;
         console.warn(
           `[quiz-runtime] skipping stale ${action} for ${quizId} (question ${questionIndex}, now ${engine.runtime.currentQuestionIndex})`,
         );
@@ -101,7 +108,7 @@ async function handlePhaseAction(quizId, action, questionIndex) {
       }
 
       return engine[action]();
-    }),
+    }, token),
   );
 }
 
@@ -110,11 +117,16 @@ const runtimeWorker = new Worker(
   async (job) => {
     const { quizId, questionIndex } = job.data;
 
+    if (job.name === "retry-quiz-rewards") {
+      const payout = await awardQuizCoins(quizId, job.data.scores, job.data.maxPossibleScore);
+      await store.saveDeferredRewards(quizId, job.data.scores, payout);
+      return;
+    }
     if (job.name === "start-quiz") {
       return handleStartQuiz(quizId);
     }
 
-    return handlePhaseAction(quizId, job.name, questionIndex);
+    return handlePhaseAction(quizId, job.name, questionIndex, job.data.version);
   },
   {
     connection: redis.createBullConnection(),
@@ -136,6 +148,38 @@ const runtimeWorker = new Worker(
     stalledInterval: 120000,
   },
 );
+
+// Recover missing, exhausted or stalled jobs even when no client is online.
+// Re-check the version under the same lease as ordinary and early jobs.
+async function recoverOverdue() {
+  const ids = await store.overdueQuizzes();
+  const outcomes = await Promise.allSettled(ids.map(async id => {
+    const state = await store.loadState(id);
+    if (state?.nextAction && state.nextDeadline <= Date.now() - 1500) {
+      await handlePhaseAction(id, state.nextAction, state.currentQuestionIndex, state.version);
+    }
+  }));
+  for (const outcome of outcomes) {
+    if (outcome.status === "rejected") {
+      console.error("[quiz-runtime] phase recovery failed", outcome.reason);
+    }
+  }
+}
+
+let recovering = false;
+const watchdog = setInterval(async () => {
+  if (recovering) return;
+  recovering = true;
+  try {
+    await recoverOverdue();
+  } catch (error) {
+    console.error("[quiz-runtime] recovery failed", error);
+  } finally {
+    recovering = false;
+  }
+}, 1500);
+watchdog.unref();
+runtimeWorker.once("closing", () => clearInterval(watchdog));
 
 runtimeWorker.on("failed", (job, err) => {
   console.error(

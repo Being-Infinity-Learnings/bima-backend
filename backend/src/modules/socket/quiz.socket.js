@@ -1,83 +1,69 @@
 // Purpose: Register quiz-specific socket event handlers (join, submit)
 // and perform runtime user validation.
 const manager = require("../runtime/runtime.manager");
+const store = require("../runtime/runtime.store");
 const { QuizPhase } = require("../runtime/runtime.constants");
 
 // Register handlers for quiz-related socket events.
 function registerQuizEvents(io, socket) {
   socket.on("joinQuiz", async ({ quizId }) => {
     try {
-      // No per-quiz lock (see runtime.manager.broadcastIfCurrent for the
-      // mechanism that replaces it). Validation and joining never need to
-      // be ordered against a phase transition or against a different
-      // user's join — only the room-wide broadcast at the end does, and
-      // that's handled by re-checking the state's version immediately
-      // before emitting instead of holding a lock the whole time through.
       const initial = await manager.loadEngine(quizId);
-
       validateUser(initial.runtime, socket.dbUser);
 
       socket.join(`quiz:${quizId}`);
 
       socket.data.quizId = quizId;
 
-      // Marks connected + registers as a participant (first join only) +
-      // returns the fresh connected count, all in one atomic round trip.
-      // Doesn't touch the state blob, so it can't change its version.
       const connectedCount = await initial.joinParticipant(socket.dbUser);
-
-      // Reload fresh rather than reusing `initial` — gives this joiner
-      // the most current possible view, and its version becomes the
-      // baseline the broadcast check re-verifies against right before
-      // emitting.
       const fresh = await manager.loadEngine(quizId);
       const snapshot = await fresh.getRuntimeState(connectedCount);
-      const phase = fresh.runtime.phase;
-
-      let leaderboardPayload = null;
-      let questionResults = null;
-
-      if (phase === QuizPhase.LEADERBOARD || phase === QuizPhase.RESULTS) {
-        const leaderboard = await fresh.getLeaderboard();
-        leaderboardPayload = fresh.buildLeaderboardPayload(leaderboard);
-        questionResults =
-          fresh.runtime.lastQuestionResults?.[socket.dbUser.id] ??
-          (await fresh.buildQuestionResults(leaderboard)).get(socket.dbUser.id);
+      const { phase, version, standings, currentQuestion, lastQuestionResults,
+        finalResults, finishedQuestionIndex, currentQuestionIndex } = fresh.runtime;
+      const userId = socket.dbUser.id;
+      const metadata = { quizId, version };
+      if (phase === QuizPhase.QUESTION) {
+        const answer = await store.getSubmission(quizId, userId);
+        snapshot.selectedOptionIds = answer?.questionId === currentQuestion.id
+          ? answer.selectedOptionIds : [];
       }
 
-      socket.emit("quizJoined", {
-        success: true,
-        data: snapshot,
-      });
-
-      if (leaderboardPayload) {
-        socket.emit("leaderboardUpdated", {
-          success: true,
-          data: leaderboardPayload,
-        });
-
+      socket.emit("quizJoined", { success: true, data: snapshot });
+      const showingBoard = phase === QuizPhase.LEADERBOARD || phase === QuizPhase.RESULTS;
+      let questionResult = lastQuestionResults?.[userId];
+      if (showingBoard) {
+        // Older runtimes may have neither a cached top ten nor a personal result.
+        const rows = !standings || !questionResult ? await fresh.getLeaderboard() : null;
+        const board = standings ?? fresh.buildLeaderboardPayload(rows);
+        questionResult ??= (await fresh.buildQuestionResults(rows)).get(userId);
+        socket.emit("leaderboardUpdated", { success: true, data: { ...board, ...metadata } });
+      }
+      if (questionResult && (showingBoard || finishedQuestionIndex === currentQuestionIndex)) {
         socket.emit("questionResults", {
-          success: true,
-          data: questionResults,
+          success: true, data: { ...questionResult, ...metadata },
         });
       }
-
-      if (phase === QuizPhase.RESULTS) {
+      if (phase === QuizPhase.RESULTS && finalResults?.[userId]) {
+        const result = await store.resolveRewards(quizId, userId, finalResults[userId]);
         socket.emit("finalResults", {
-          success: true,
-          data: fresh.runtime.finalResults?.[socket.dbUser.id],
+          success: true, data: { ...result, ...metadata },
         });
       }
-
-      // Notify everyone in the lobby about the updated participant count —
-      // but only if nothing has changed since `fresh` was read. If a
-      // phase transition landed in between, its own broadcast already
-      // delivered the correct, newer state; sending this one now would
-      // show the room a stale phase for a moment.
-      await manager.broadcastIfCurrent(quizId, fresh.runtime.version, snapshot);
-
-      console.log(`[Socket] ${socket.dbUser.fullName} joined quiz ${quizId}`);
+      await manager.broadcastIfCurrent(quizId, version, snapshot);
     } catch (error) {
+      // A participant may return after the five-second results phase.
+      if (error.statusCode === 404) {
+        const saved = await store.completedResults(quizId, socket.dbUser.id).catch(() => null);
+        if (saved) {
+          const metadata = { quizId, version: saved.version };
+          socket.emit("quizJoined", {
+            success: true, data: { ...metadata, phase: "COMPLETED", serverTime: Date.now() },
+          });
+          socket.emit("leaderboardUpdated", { success: true, data: { ...saved.standings, ...metadata } });
+          socket.emit("finalResults", { success: true, data: { ...saved.result, ...metadata } });
+          return;
+        }
+      }
       socket.emit("joinQuizError", {
         success: false,
 
@@ -111,10 +97,12 @@ function registerQuizEvents(io, socket) {
       );
 
       socket.emit("answerSubmitted", {
+        questionId,
         success: true,
       });
     } catch (error) {
       socket.emit("answerSubmissionError", {
+        questionId,
         success: false,
 
         message: error.message,

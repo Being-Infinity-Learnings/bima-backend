@@ -2,12 +2,6 @@
 // instead of an in-memory Map, so any app instance or worker process can
 // initialize, load, mutate, and destroy a quiz's runtime.
 //
-// Pattern: load the core state from Redis, build a fresh RuntimeEngine
-// around it, let the caller mutate it, then persist the (possibly
-// mutated) core state back to Redis. Leaderboard/submissions/connected
-// users are NOT part of this round trip — engine methods read/write
-// those directly against Redis (via runtime.store) so they take effect
-// immediately regardless of this wrapper.
 const store = require("./runtime.store");
 const RuntimeEngine = require("./runtime.engine");
 const { NotFoundError, ConflictError } = require("./runtime.state");
@@ -42,50 +36,25 @@ async function loadEngine(quizId) {
   return new RuntimeEngine(reviveDates(state));
 }
 
-// Run `fn(engine)` against a freshly loaded engine for `quizId`, then
-// persist the engine's (possibly mutated) core state back to Redis. This
-// is the standard entry point for every runtime mutation — HTTP
-// controllers, socket handlers, and BullMQ job processors should all go
-// through this instead of holding onto an engine instance across calls.
-async function withEngine(quizId, fn) {
+// Phase methods commit explicitly before emitting. Never save an engine
+// implicitly here, as a concurrent submission could overwrite a transition.
+async function withEngine(quizId, fn, token) {
   const engine = await loadEngine(quizId);
-
-  const result = await fn(engine);
-
-  // engine.complete() deletes all Redis keys for this quiz itself; don't
-  // resurrect the state key by saving again afterwards. Likewise, skip the
-  // resave when the engine itself says this.runtime was never touched
-  // (submitAnswer() — see RuntimeEngine's constructor comment on _dirty) —
-  // re-serializing the whole quiz+questions blob for every single answer
-  // was pure overhead.
-  if (!engine._destroyed && engine._dirty) {
-    await store.saveState(quizId, engine.runtime);
-  }
-
-  return result;
+  engine.token = token;
+  return fn(engine);
 }
 
 // A lobby with no time left queues the first question immediately.
 // Serialize startup with the phase worker so a late lobby save cannot
 // overwrite question one or make its finish job look stale.
 async function start(quizId) {
-  return store.withLock(quizId, () => withEngine(quizId, engine => engine.start()));
+  return store.withLock(quizId, token => withEngine(quizId, engine => engine.start(), token));
 }
 
-// Broadcast `snapshot` to the quiz room ONLY if the runtime hasn't been
-// saved again since `expectedVersion` was read. This is what lets
-// joinQuiz and the disconnect handler broadcast to the whole room WITHOUT
-// holding the per-quiz lock: every save a phase transition (enterQuestion/
-// finishQuestion/...) makes bumps the version (see store.saveState). If one landed while we were
-// doing our own work, its own broadcast already delivered the correct,
-// newer state to the room — sending our older snapshot now would show
-// everyone a stale phase for a moment, the exact bug the lock used to
-// prevent. The check happens as the very last thing before the actual
-// emit (nothing async after it), which is what keeps the race window as
-// small as it can physically be — this isn't a Redis atomicity problem,
-// it's an ordering problem between two Node-side broadcasts, so a Lua
-// script can't help here the way it did for submitAnswer.
+// Presence changes only affect lobby counts. Never replay a timed
+// question or leaderboard to other participants on reconnect.
 async function broadcastIfCurrent(quizId, expectedVersion, snapshot) {
+  if (snapshot.phase !== "LOBBY") return;
   const raw = await store.loadState(quizId);
 
   if (raw && raw.version === expectedVersion) {

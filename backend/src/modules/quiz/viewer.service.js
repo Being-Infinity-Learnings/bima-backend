@@ -121,11 +121,19 @@ async function addQuizRewards(id, standings) {
     where: { type: "QUIZ_REWARD", referenceType: "QUIZ", referenceId: id },
     select: { userId: true, amount: true },
   });
+  // A retry can finish after completion. Never archive an empty ledger as
+  // zero awards while the payout is still pending. A completed zero-award
+  // retry also writes the per-player recovery data.
+  if (standings.rewardsPending && !payments.length &&
+      !await optionalCache(() => redis.exists(`quiz:${id}:deferred-rewards`))) {
+    return standings;
+  }
   const amounts = new Map(payments.map(({ userId, amount }) => [
     viewerPlayer(id, { userId }).avatar, amount,
   ]));
   return {
     ...standings, coinRewardsEnabled: true,
+    ...(standings.rewardsPending && { rewardsPending: false }),
     leaderboard: standings.leaderboard.map(row => ({
       ...row, coinsEarned: amounts.get(row.avatar) ?? 0,
     })),

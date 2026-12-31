@@ -82,9 +82,14 @@ function viewerSnapshot(state) {
         previousRank: row.previousRank,
         totalScore: result.totalScore,
         // The last answer reveal can precede the reward transaction.
-        ...(snapshot.coinRewardsEnabled && { coinsEarned: result.coinsEarned ?? null }),
+        ...(snapshot.coinRewardsEnabled && {
+          coinsEarned: result.rewardsPending ? null : result.coinsEarned ?? null,
+        }),
       };
     }).sort((a, b) => a.rank - b.rank);
+    if (snapshot.coinRewardsEnabled && Object.values(scores ?? {}).some(row => row.rewardsPending)) {
+      snapshot.rewardsPending = true;
+    }
     snapshot.totalParticipants = state.viewerBoard.length;
   }
   // Lobby and waiting responses must never contain question content.
