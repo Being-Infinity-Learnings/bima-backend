@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { MonitorPlay, Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Copy, ExternalLink, Globe, Lock, MonitorPlay } from "lucide-react";
 import { Button, toast } from "../../components/ui/index.jsx";
 import { request } from "../../services/api.service.js";
 import "./Viewer.css";
@@ -10,16 +10,20 @@ export default function ViewerControls({ id, completed }) {
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
 
+  // A delayed settings read must not undo a newer create/revoke in the UI.
+  const latestRequest = useRef(0);
   async function update(method) {
+    const current = ++latestRequest.current;
     setBusy(true);
     try {
       const result = await request(method, path);
+      if (current !== latestRequest.current) return;
       setToken(result.token);
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (current === latestRequest.current) setFailed(true);
     } finally {
-      setBusy(false);
+      if (current === latestRequest.current) setBusy(false);
     }
   }
 
@@ -38,25 +42,45 @@ export default function ViewerControls({ id, completed }) {
     }
   }
 
+  const AccessIcon = token ? Globe : Lock;
+  const access = busy ? "Checking…" : failed ? "Access unknown"
+    : token ? "Anyone with the link" : "Admins only";
+  const sharedContent = completed
+    ? "the podium, player names and final scores"
+    : "live questions, player names and the final leaderboard";
+
   return (
-    <section className="viewer-controls">
-      <strong><MonitorPlay size={18} /> Live quiz viewer</strong>
-      {failed ? (
-        <Button size="sm" onClick={() => update("GET")} disabled={busy}>Reload link settings</Button>
-      ) : busy ? "Loading link…" : (
-        <>
-          {completed && <p>Final standings remain available for one hour after completion.</p>}
-          <p>{token
-            ? "Anyone with this link can see player names, avatars, questions when voting starts, and results after voting. Revoking it stops public viewing."
-            : completed ? "Only signed-in admins can watch." : "Only signed-in admins can watch. A public link shares lobby names and live questions outside assigned groups."}</p>
-          <input readOnly aria-label="Viewer URL" value={url} onFocus={e => e.target.select()} />
-          <Button size="sm" variant="ghost" onClick={copy}><Copy size={14} /> Copy link</Button>
-          <a href={url} target="_blank" rel="noopener noreferrer">Open viewer ↗</a>
-          {(!completed || token) && <Button variant={token ? "danger" : "secondary"} size="sm" onClick={() => update(token ? "DELETE" : "POST")}>
-            {token ? "Revoke public link" : "Create public link"}
-          </Button>}
-        </>
-      )}
-    </section>
+    <details className="viewer-controls">
+      <summary>
+        <MonitorPlay size={19} aria-hidden="true" />
+        <strong>Quiz Viewer &amp; Leaderboard</strong>
+        <span className={token && !busy && !failed ? "viewer-access shared" : "viewer-access"}>
+          {!busy && !failed && <AccessIcon size={13} aria-hidden="true" />}
+          {access}
+        </span>
+        <ChevronDown className="viewer-chevron" size={17} aria-hidden="true" />
+      </summary>
+      <div className="viewer-settings">
+        {busy ? <p role="status">Loading link…</p> : failed ? (
+          <Button size="sm" onClick={() => update("GET")}>Reload link settings</Button>
+        ) : (
+          <>
+            <p>{token
+              ? `Anyone with this link can see ${sharedContent} until you revoke it.`
+              : `A public link would share ${sharedContent} with anyone who has it until revoked.`}</p>
+            <div className="viewer-url">
+              <input readOnly aria-label="Viewer URL" value={url} onFocus={e => e.target.select()} />
+              <Button size="sm" variant="ghost" onClick={copy}><Copy size={14} /> Copy link</Button>
+            </div>
+            <a href={`/present/${id}`} target="_blank" rel="noopener noreferrer">
+              {completed ? "Open admin leaderboard" : "Open viewer"} <ExternalLink size={14} aria-hidden="true" />
+            </a>
+            <Button variant={token ? "danger" : "secondary"} size="sm" onClick={() => update(token ? "DELETE" : "POST")}>
+              {token ? "Revoke public link" : "Create public link"}
+            </Button>
+          </>
+        )}
+      </div>
+    </details>
   );
 }

@@ -169,7 +169,7 @@ async function dispatchNotification(notification) {
           ) {
             await prisma.fcmToken
               .delete({ where: { token: chunk[idx] } })
-              .catch(() => {}); // ignore if already deleted
+              .catch(() => { }); // ignore if already deleted
           }
         }
       });
@@ -221,7 +221,10 @@ async function listNotifications({ page = 1, limit = 10 } = {}) {
     prisma.notification.findMany({
       skip,
       take: pageSize,
-      orderBy: { createdAt: "desc" },
+      orderBy: [
+        { createdAt: "desc" },
+        { id: "desc" },
+      ],
       include: {
         createdBy: {
           select: {

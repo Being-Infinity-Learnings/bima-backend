@@ -2111,6 +2111,7 @@ function QuestionPicker({ quizId, initialIds, existing = false, isScheduled = fa
 
 function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) {
   const [questionsReady, setQuestionsReady] = useState(false);
+  const [questionLoadError, setQuestionLoadError] = useState("");
   const [quizQuestions, setQuizQuestions] = useState([]);
   const [loadingQs, setLoadingQs] = useState(false);
   const [showAddQs, setShowAddQs] = useState(false);
@@ -2130,18 +2131,34 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
   const meta = STATUS_META[status] ?? STATUS_META.DRAFT;
   const canEditContent = status === "DRAFT" || status === "SCHEDULED";
 
+  const latestQuestionRequest = useRef(0);
   const fetchQuizQuestions = useCallback(async () => {
     if (!quiz) return;
+    const current = ++latestQuestionRequest.current;
     setLoadingQs(true);
+    setQuestionLoadError("");
     setQuestionsReady(false);
     try {
-      setQuizQuestions((await quizCompositionApi.getQuestions(quiz.id)) ?? []);
+      const mappings = await quizCompositionApi.getQuestions(quiz.id);
+      if (current !== latestQuestionRequest.current) return;
+      if (!Array.isArray(mappings)) throw new Error("Invalid question list");
+      setQuizQuestions(mappings);
       setOrderDirty(false);
       setQuestionsReady(true);
-    } catch {
-      toast("Could not load quiz questions. Reopen the quiz to retry.", "error");
+    } catch (error) {
+      if (current !== latestQuestionRequest.current) return;
+      const status = error?.status;
+      setQuestionLoadError(
+        status === 401 || error?.message === "Not authenticated"
+          ? "Sign in again to load the questions."
+          : status === 403
+            ? "Your account does not have access to these questions."
+            : error instanceof TypeError
+              ? "Could not reach the quiz server. Check your connection and try again."
+              : `Could not load questions${status ? ` (HTTP ${status})` : ""}. Please try again.`,
+      );
     } finally {
-      setLoadingQs(false);
+      if (current === latestQuestionRequest.current) setLoadingQs(false);
     }
   }, [quiz?.id]);
 
@@ -2448,8 +2465,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
         </div>
       </div>
 
-      {role === "ADMIN" && (["SCHEDULED", "LIVE"].includes(status) ||
-        (status === "COMPLETED" && Date.now() - Date.parse(quiz.completedAt) < 3600000)) && (
+      {role === "ADMIN" && ["SCHEDULED", "LIVE", "COMPLETED"].includes(status) && (
         <ViewerControls key={quiz.id} id={quiz.id} completed={status === "COMPLETED"} />
       )}
 
@@ -2493,7 +2509,7 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
                 letterSpacing: "0.08em",
               }}
             >
-              Questions ({quizQuestions.length})
+              Questions{questionsReady && ` (${quizQuestions.length})`}
             </span>
             {canEditContent && quizQuestions.length > 1 && !orderDirty && (
               <span style={{ fontSize: 12, color: T.textMuted }}>
@@ -2554,6 +2570,11 @@ function QuizDetailModal({ open, onClose, quiz, onQuizUpdated, onClone, role }) 
       {loadingQs ? (
         <div style={{ textAlign: "center", padding: 48 }}>
           <Spinner />
+        </div>
+      ) : questionLoadError ? (
+        <div role="alert" style={{ textAlign: "center", padding: 32 }}>
+          <p style={{ color: T.textPrimary, marginBottom: 12 }}>{questionLoadError}</p>
+          <Button size="sm" onClick={fetchQuizQuestions}>Retry loading questions</Button>
         </div>
       ) : quizQuestions.length === 0 ? (
         <EmptyState
