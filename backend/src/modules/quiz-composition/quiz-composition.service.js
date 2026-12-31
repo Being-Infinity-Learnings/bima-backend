@@ -1,4 +1,5 @@
 const prisma = require("../../config/prisma");
+const { questionInclude } = require("../question/question-tags");
 
 /** Add questions to a quiz */
 async function addQuestionsToQuiz(quizId, questionIds) {
@@ -82,15 +83,7 @@ async function getQuizQuestions(quizId) {
     },
 
     include: {
-      question: {
-        include: {
-          options: {
-            orderBy: {
-              orderIndex: "asc",
-            },
-          },
-        },
-      },
+      question: { include: questionInclude },
     },
 
     orderBy: {
@@ -101,14 +94,36 @@ async function getQuizQuestions(quizId) {
 
 /** Remove a question from a quiz */
 async function removeQuestionFromQuiz(quizId, questionId) {
-  return prisma.quizQuestionMap.delete({
-    where: {
-      quizId_questionId: {
-        quizId,
-        questionId,
-      },
+  return prisma.$transaction(
+    async (tx) => {
+      const quiz = await tx.quiz.findUnique({
+        where: { id: quizId },
+        select: { status: true },
+      });
+      if (!quiz || !["DRAFT", "SCHEDULED"].includes(quiz.status)) {
+        throw new Error("Only draft and scheduled quizzes can be edited.");
+      }
+
+      if (quiz.status === "SCHEDULED") {
+        const count = await tx.quizQuestionMap.count({ where: { quizId } });
+        if (count <= 1) {
+          const error = new Error("Quiz must contain at least one question");
+          error.statusCode = 400;
+          throw error;
+        }
+      }
+
+      return tx.quizQuestionMap.delete({
+        where: {
+          quizId_questionId: {
+            quizId,
+            questionId,
+          },
+        },
+      });
     },
-  });
+    { isolationLevel: "Serializable" },
+  );
 }
 /** Reorder questions in a quiz */
 async function reorderQuizQuestions(quizId, questionIds) {
@@ -165,7 +180,61 @@ async function reorderQuizQuestions(quizId, questionIds) {
   );
 }
 
+// Save the entire selection together so a failed reorder cannot leave partial edits.
+async function replaceQuizQuestions(quizId, questionIds, originalIds) {
+  for (const ids of [questionIds, originalIds]) {
+    if (
+      !Array.isArray(ids) ||
+      ids.some((id) => typeof id !== "string" || !id.trim()) ||
+      new Set(ids).size !== ids.length
+    ) {
+      throw new Error("Expected a list of unique question IDs.");
+    }
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const quiz = await tx.quiz.findUnique({
+      where: { id: quizId },
+      select: { status: true },
+    });
+    if (!quiz || !["DRAFT", "SCHEDULED"].includes(quiz.status)) {
+      throw new Error("Only draft and scheduled quizzes can be edited.");
+    }
+    if (quiz.status === "SCHEDULED" && questionIds.length === 0) {
+      const error = new Error("Quiz must contain at least one question");
+      error.statusCode = 400;
+      throw error;
+    }
+    const current = await tx.quizQuestionMap.findMany({
+      where: { quizId },
+      orderBy: { orderIndex: "asc" },
+      select: { questionId: true },
+    });
+    if (
+      current.length !== originalIds.length ||
+      current.some((row, i) => row.questionId !== originalIds[i])
+    ) {
+      const error = new Error("Questions have changed. Reopen the quiz to review them.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    await tx.quizQuestionMap.deleteMany({ where: { quizId } });
+    if (questionIds.length) {
+      await tx.quizQuestionMap.createMany({
+        data: questionIds.map((questionId, index) => ({
+          quizId,
+          questionId,
+          orderIndex: index + 1,
+        })),
+      });
+    }
+    return { count: questionIds.length };
+  }, { isolationLevel: "Serializable" });
+}
+
 module.exports = {
+  replaceQuizQuestions,
   addQuestionsToQuiz,
   getQuizQuestions,
   removeQuestionFromQuiz,

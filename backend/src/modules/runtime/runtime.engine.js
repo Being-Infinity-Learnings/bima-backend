@@ -16,6 +16,7 @@
 const prisma = require("../../config/prisma");
 
 const store = require("./runtime.store");
+const { voteSummary } = require("./viewer.snapshot");
 
 const { QuizPhase, RuntimeConfig } = require("./runtime.constants");
 
@@ -28,6 +29,8 @@ const {
   scheduleEarlyFinish,
   cancelPhaseAction,
 } = require("./runtime.queue");
+
+const { awardQuizCoins } = require("../coin-reward/coin-reward.service");
 
 // RuntimeEngine: encapsulates an active quiz runtime's core state and
 // exposes methods to start and progress the quiz, accept submissions,
@@ -53,7 +56,9 @@ class RuntimeEngine {
 
   // Return the duration (ms) for a question, using a custom timer if set.
   getQuestionDuration(question) {
-    return (question.customTimer ?? this.runtime.quiz.defaultTimer) * 1000;
+    // Use || (not ??) so a customTimer of 0 falls back to the quiz default
+    // instead of producing a 0-ms duration that breaks score calculation.
+    return (question.customTimer || this.runtime.quiz.defaultTimer) * 1000;
   }
 
   // Broadcast the current runtime state to all clients in the quiz room.
@@ -76,7 +81,7 @@ class RuntimeEngine {
     this.runtime.phaseStartedAt = new Date();
 
     if (durationMs) {
-      this.runtime.phaseEndsAt = new Date(Date.now() + durationMs);
+      this.runtime.phaseEndsAt = new Date(this.runtime.phaseStartedAt.getTime() + durationMs);
     } else {
       this.runtime.phaseEndsAt = null;
     }
@@ -88,11 +93,16 @@ class RuntimeEngine {
   // the quiz-phase worker looks the method up by this name when the job
   // fires (see runtime.worker.js). The job is tagged with the current
   // question index so the worker can drop it if the quiz has moved on.
-  async scheduleNext(action, delay) {
+  async scheduleNext(action, revealDelay) {
+    // Keep timed transitions tied to the timestamp sent to clients. Only
+    // the answer reveal starts a fresh delay after scoring has finished.
+    const deadline = revealDelay == null
+      ? this.runtime.phaseEndsAt?.getTime() ?? Date.now()
+      : Date.now() + revealDelay;
     await schedulePhaseAction(
       this.quizId,
       action,
-      delay,
+      deadline,
       this.runtime.currentQuestionIndex,
     );
   }
@@ -114,17 +124,33 @@ class RuntimeEngine {
   // duration collapses to 0 and we move on to the first question right
   // away instead of waiting the full configured duration.
   async start() {
-    await prisma.quiz.update({
-      where: {
-        id: this.quizId,
-      },
+    // Guard against being called more than once (e.g. a race between the
+    // auto-start BullMQ job and the admin "Test Runtime" button, or a
+    // duplicate job retry). Calling start() on an already-running runtime
+    // would re-enter the LOBBY without resetting state, corrupting the
+    // question index and scheduling stale phase jobs.
+    if (this.runtime.phase !== QuizPhase.WAITING) {
+      this._dirty = false;
+      console.warn(
+        `[Runtime] start() called on quiz ${this.quizId} in phase ${this.runtime.phase} — skipping`,
+      );
+      return;
+    }
 
-      data: {
-        status: "LIVE",
-
-        actualStartTime: new Date(),
-      },
-    });
+    try {
+      await prisma.quiz.update({
+        where: { id: this.quizId },
+        data: { status: "LIVE", actualStartTime: new Date() },
+      });
+    } catch (err) {
+      if (err?.code !== "P2025") throw err;
+      // Quiz was deleted between initialization and start — abort cleanly.
+      console.warn(
+        `[Runtime] start(): quiz ${this.quizId} not found in DB, aborting`,
+      );
+      this._dirty = false;
+      return;
+    }
 
     this.runtime.startedAt = new Date();
 
@@ -150,12 +176,21 @@ class RuntimeEngine {
 
     await this.broadcastRuntimeState();
 
-    await this.scheduleNext("enterQuestion", durationMs);
+    await this.scheduleNext("enterQuestion");
   }
 
   // Advance to the next question, set timers, broadcast state, and
   // schedule finishQuestion.
   async enterQuestion() {
+    // Keep only the previous positions while players answer. Match by
+    // internal id so two players with identical names still move correctly.
+    this.runtime.previousRanks = Object.fromEntries(
+      (this.runtime.viewerBoard ?? []).map(({ userId, rank }) => [userId, rank]),
+    );
+    this.runtime.viewerQuestionId = null;
+    this.runtime.viewerBoard = null;
+    this.runtime.viewerCounts = null;
+    this.runtime.viewerResponses = null;
     this.runtime.currentQuestionIndex++;
 
     if (this.runtime.currentQuestionIndex >= this.runtime.questions.length) {
@@ -177,7 +212,7 @@ class RuntimeEngine {
 
     await this.broadcastRuntimeState();
 
-    await this.scheduleNext("finishQuestion", duration);
+    await this.scheduleNext("finishQuestion");
   }
 
   /// Called exactly once, the instant a question's timer runs out (whether
@@ -245,9 +280,14 @@ class RuntimeEngine {
     // Every submission for this question is persisted here in a single
     // batch, now that the question is over. Safe to repeat on a retry
     // (skipDuplicates).
-    await this.persistAllSubmissions();
-
-    const questionResults = await this.buildQuestionResults();
+    const submissions = await this.persistAllSubmissions();
+    const leaderboard = await this.getLeaderboard();
+    // The viewer derives the closed round from the same committed state
+    // as the player results. No second publisher can leave it behind.
+    this.runtime.viewerBoard = this.viewerStandings(leaderboard);
+    this.runtime.viewerQuestionId = questionId;
+    Object.assign(this.runtime, voteSummary(this.runtime.currentQuestion, submissions));
+    const questionResults = await this.buildQuestionResults(leaderboard, submissions);
 
     this.runtime.lastQuestionResults = mapToObject(questionResults);
 
@@ -339,38 +379,65 @@ class RuntimeEngine {
       RuntimeConfig.LEADERBOARD_DURATION_MS,
     );
 
-    socketBroadcast.broadcastLeaderboard(
-      this.quizId,
-      await this.buildLeaderboardPayload(),
-    );
+    this.broadcastStandings(await this.getLeaderboard());
 
     await this.broadcastRuntimeState();
 
-    await this.scheduleNext(
-      "enterQuestion",
-      RuntimeConfig.LEADERBOARD_DURATION_MS,
-    );
+    await this.scheduleNext("enterQuestion");
   }
 
-  // Enter results phase, compute final results and broadcast them.
+  // Enter results phase, compute final results, award coins, and broadcast.
+  // Coin awarding runs BEFORE changePhase so the DB work doesn't eat into
+  // the results timer clients see — changePhase and broadcast stay back-to-back.
   async enterResults() {
     console.log("[Runtime] Results");
 
-    this.changePhase(QuizPhase.RESULTS, RuntimeConfig.RESULTS_DURATION_MS);
+    const leaderboard = await this.getLeaderboard();
 
-    const finalResults = await this.buildFinalResults();
+    const finalResults = await this.buildFinalResults(leaderboard);
+
+    // Award BI Coins based on quiz config and score percentage.
+    const maxPossibleScore =
+      this.runtime.questions.length * RuntimeConfig.MAX_SCORE_PER_QUESTION;
+
+    let coinResult = null;
+    try {
+      coinResult = await awardQuizCoins(
+        this.quizId,
+        leaderboard,
+        maxPossibleScore,
+      );
+    } catch (err) {
+      console.error(
+        `[Runtime] Failed to award coins for quiz ${this.quizId}:`,
+        err,
+      );
+    }
+
+    if (coinResult?.rewards) {
+      for (const reward of coinResult.rewards) {
+        const existing = finalResults.get(reward.userId);
+        if (existing) {
+          existing.coinsEarned = reward.totalCoins;
+          existing.coinBonus = reward.bonus;
+          existing.coinBalance =
+            coinResult.balances.get(reward.userId) ?? null;
+        }
+      }
+    }
+
     this.runtime.finalResults = mapToObject(finalResults);
 
-    socketBroadcast.broadcastLeaderboard(
-      this.quizId,
-      await this.buildLeaderboardPayload(),
-    );
+    // changePhase and broadcast back-to-back — no async work in between.
+    this.changePhase(QuizPhase.RESULTS, RuntimeConfig.RESULTS_DURATION_MS);
+
+    this.broadcastStandings(leaderboard);
 
     socketBroadcast.broadcastFinalResults(finalResults);
 
     await this.broadcastRuntimeState();
 
-    await this.scheduleNext("complete", RuntimeConfig.RESULTS_DURATION_MS);
+    await this.scheduleNext("complete");
   }
 
   // Ensure provided selected option ids exist on the question.
@@ -603,22 +670,38 @@ class RuntimeEngine {
     const allSubmissions = await store.getAllSubmissions(this.quizId);
 
     if (allSubmissions.length === 0) {
-      return;
+      return new Map(allSubmissions);
     }
 
-    await prisma.quizSubmission.createMany({
-      data: allSubmissions.map(([, submission]) => ({
-        quizId: this.quizId,
-        userId: submission.userId,
-        questionId: submission.questionId,
-        selectedOptionIds: submission.selectedOptionIds,
-        correct: submission.correct,
-        score: submission.score,
-        elapsedMs: submission.elapsedMs,
-        submittedAt: new Date(submission.submittedAt),
-      })),
-      skipDuplicates: true,
-    });
+    try {
+      await prisma.quizSubmission.createMany({
+        data: allSubmissions.map(([, submission]) => ({
+          quizId: this.quizId,
+          userId: submission.userId,
+          questionId: submission.questionId,
+          selectedOptionIds: submission.selectedOptionIds,
+          correct: submission.correct,
+          score: submission.score,
+          elapsedMs: submission.elapsedMs,
+          submittedAt: new Date(submission.submittedAt),
+        })),
+        skipDuplicates: true,
+      });
+    } catch (err) {
+      // P2003 = foreign key constraint failed. This happens when the quiz
+      // (or a referenced question) was deleted while a finishQuestion job
+      // was already running. The submissions cannot be saved anywhere useful,
+      // so skip rather than failing the whole job and blocking phase
+      // transitions.
+      if (err?.code === "P2003") {
+        console.warn(
+          `[Runtime] persistAllSubmissions: quiz ${this.quizId} no longer exists, skipping submission persist`,
+        );
+        return new Map(allSubmissions);
+      }
+      throw err;
+    }
+    return new Map(allSubmissions);
   }
 
   // Returns remaining time (ms) in the current phase, or null if none.
@@ -669,6 +752,28 @@ class RuntimeEngine {
     };
   }
 
+  // Keep the player event limited to its existing top ten. The viewer
+  // uses the same ranking, including players who never submitted.
+  viewerStandings(leaderboard) {
+    return leaderboard.map(({ userId, rank, fullName, totalScore }) => ({
+      userId, rank, fullName, totalScore,
+      previousRank: this.runtime.previousRanks?.[userId] ?? null,
+    }));
+  }
+
+  broadcastStandings(leaderboard) {
+    // Keep intermediate reveals stable, but always publish the full roster
+    // used to calculate the official final results before archiving.
+    if (this.runtime.phase === QuizPhase.RESULTS || !this.runtime.viewerBoard) {
+      this.runtime.viewerBoard = this.viewerStandings(leaderboard);
+    }
+    this.runtime.previousRanks = null;
+    socketBroadcast.broadcastLeaderboard(this.quizId, {
+      leaderboard: leaderboard.slice(0, 10),
+      totalParticipants: leaderboard.length,
+    });
+  }
+
   // Build a leaderboard payload limited to the top N entries.
   async buildLeaderboardPayload(limit = 10) {
     const leaderboard = await this.getLeaderboard();
@@ -688,19 +793,24 @@ class RuntimeEngine {
   }
 
   // Construct final results map for broadcast/storage.
-  async buildFinalResults() {
+  // Accepts an optional pre-fetched leaderboard to avoid a redundant Redis call
+  // when the caller (enterResults) already has it.
+  async buildFinalResults(leaderboard) {
     const results = new Map();
 
-    const leaderboard = await this.getLeaderboard();
+    const lb = leaderboard ?? (await this.getLeaderboard());
     const totalParticipants = await store.leaderboardSize(this.quizId);
 
-    for (const entry of leaderboard) {
+    for (const entry of lb) {
       results.set(entry.userId, {
         rank: entry.rank,
 
         totalScore: entry.totalScore,
 
         totalParticipants,
+
+        coinsEarned: 0,
+        coinBonus: 0,
       });
     }
 
@@ -708,17 +818,18 @@ class RuntimeEngine {
   }
 
   // Build per-user question results (correct flag, score, rank, etc.).
-  async buildQuestionResults() {
+  async buildQuestionResults(ranked, submissions) {
     const correctOptionIds = this.runtime.currentQuestion.options
       .filter((option) => option.isCorrect)
       .map((option) => option.id);
 
     const results = new Map();
-    const leaderboard = await this.getLeaderboard();
-    const totalParticipants = await store.leaderboardSize(this.quizId);
+    const leaderboard = ranked ?? await this.getLeaderboard();
+    const answers = submissions ?? new Map(await store.getAllSubmissions(this.quizId));
+    const totalParticipants = leaderboard.length;
 
     for (const entry of leaderboard) {
-      const submission = await store.getSubmission(this.quizId, entry.userId);
+      const submission = answers.get(entry.userId);
 
       results.set(entry.userId, {
         // Everyone needs a result payload so the client can animate and
@@ -849,24 +960,34 @@ class RuntimeEngine {
   // Mark the quiz completed in the DB, broadcast final state, cancel any
   // dangling phase job, and destroy all Redis keys for this runtime.
   async complete() {
-    await prisma.quiz.update({
-      where: {
-        id: this.quizId,
-      },
+    this.runtime.completedAt = new Date();
+    try {
+      await prisma.quiz.update({
+        where: {
+          id: this.quizId,
+        },
 
-      data: {
-        status: "COMPLETED",
+        data: {
+          status: "COMPLETED",
 
-        completedAt: new Date(),
-      },
-    });
+          completedAt: this.runtime.completedAt,
+        },
+      });
+    } catch (err) {
+      // P2025 = record not found. Quiz was deleted while the runtime was
+      // still running — skip the status update and let cleanup proceed.
+      if (err?.code !== "P2025") throw err;
+      console.warn(
+        `[Runtime] complete(): quiz ${this.quizId} not found in DB, skipping status update`,
+      );
+    }
 
     this.changePhase(QuizPhase.COMPLETED);
 
     await this.broadcastRuntimeState();
 
     await cancelPhaseAction(this.quizId);
-    await store.deleteAll(this.quizId);
+    await store.deleteAll(this.quizId, this.runtime);
 
     // Tell runtime.manager.withEngine() not to resurrect the state key we
     // just deleted by re-saving it afterwards.
