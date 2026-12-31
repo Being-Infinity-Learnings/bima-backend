@@ -4,52 +4,109 @@
 const prisma = require("../../config/prisma");
 
 /**
- * Returns a list of all completed quizzes with summary stats:
- * - participant count
- * - total questions
- * - average score
- * - completion date
+ * Returns a list of all completed quizzes with summary stats.
  */
-async function getCompletedQuizzes() {
-  const quizzes = await prisma.quiz.findMany({
-    where: { status: "COMPLETED" },
-    include: {
-      _count: { select: { quizQuestions: true } },
-      submissions: {
-        select: { userId: true, score: true },
+async function getCompletedQuizzes(page = 1, limit = 10, search = "") {
+  const skip = (page - 1) * limit;
+
+  const where = {
+    status: "COMPLETED",
+    ...(search && {
+      title: {
+        contains: search,
+        mode: "insensitive",
       },
-    },
-    orderBy: { completedAt: "desc" },
-  });
+    }),
+  };
 
-  const quizIds = quizzes.map((q) => q.id);
+  const [quizzes, totalRecords, completedQuizIds, globalSubmissions] =
+    await Promise.all([
+      prisma.quiz.findMany({
+        where,
+        include: {
+          _count: { select: { quizQuestions: true } },
+          submissions: {
+            select: { userId: true, score: true },
+          },
+        },
+        orderBy: { completedAt: "desc" },
+        skip,
+        take: limit,
+      }),
 
-  const coinAggregates = quizIds.length === 0 ? [] : await prisma.coinTransaction.groupBy({
-    by: ["referenceId"],
-    where: {
-      type: "QUIZ_REWARD",
-      referenceType: "QUIZ",
-      referenceId: { in: quizIds },
-    },
-    _sum: { amount: true },
-    _count: { id: true },
-  });
+      prisma.quiz.count({
+        where,
+      }),
+
+      prisma.quiz.findMany({
+        where: { status: "COMPLETED" },
+        select: { id: true },
+      }),
+
+      prisma.quizSubmission.findMany({
+        where: {
+          quiz: {
+            status: "COMPLETED",
+          },
+        },
+        select: {
+          userId: true,
+        },
+      }),
+    ]);
+
+  const globalStats = {
+    completedQuizzes: completedQuizIds.length,
+    totalParticipants: new Set(
+      globalSubmissions.map((submission) => submission.userId),
+    ).size,
+    totalSubmissions: globalSubmissions.length,
+    coinsMinted: 0,
+  };
+
+  // Aggregate rewards across all completed quizzes, not only this page.
+  const quizIds = completedQuizIds.map((q) => q.id);
+
+  const coinAggregates =
+    quizIds.length === 0
+      ? []
+      : await prisma.coinTransaction.groupBy({
+          by: ["referenceId"],
+          where: {
+            type: "QUIZ_REWARD",
+            referenceType: "QUIZ",
+            referenceId: { in: quizIds },
+          },
+          _sum: { amount: true },
+          _count: { id: true },
+        });
 
   const coinsByQuiz = new Map();
+
   for (const row of coinAggregates) {
+    globalStats.coinsMinted += row._sum.amount ?? 0;
+
     coinsByQuiz.set(row.referenceId, {
       totalCoins: row._sum.amount ?? 0,
       rewardedCount: row._count.id ?? 0,
     });
   }
 
-  return quizzes.map((q) => {
-    const uniqueParticipants = new Set(q.submissions.map((s) => s.userId)).size;
-    const totalScore = q.submissions.reduce((sum, s) => sum + s.score, 0);
+  const data = quizzes.map((q) => {
+    const uniqueParticipants = new Set(
+      q.submissions.map((s) => s.userId),
+    ).size;
+
+    const totalScore = q.submissions.reduce(
+      (sum, s) => sum + s.score,
+      0,
+    );
+
     const avgScore =
       q.submissions.length > 0
         ? Math.round(totalScore / q.submissions.length)
         : 0;
+
     const coinData = coinsByQuiz.get(q.id) ?? {
       totalCoins: 0,
       rewardedCount: 0,
@@ -71,16 +128,36 @@ async function getCompletedQuizzes() {
       coinsRewardedCount: coinData.rewardedCount,
     };
   });
+
+  return {
+    items: data,
+    globalStats,
+    pagination: {
+      currentPage: page,
+      pageSize: limit,
+      totalRecords,
+      totalPages: Math.ceil(totalRecords / limit),
+    },
+  };
 }
 
 /**
- * Returns full analytics for a single completed quiz:
+ * Returns analytics for a single completed quiz:
  * - Quiz metadata
- * - Ordered list of questions with per-option answer breakdown
- * - Leaderboard (top scorers with rank, user info, score, time)
- * - Per-participant answer trail
+ * - Question breakdown
+ * - Leaderboard
+ * - Participant answer trails
+ * - Pagination
  */
-async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
+async function getQuizAnalytics(
+  quizId,
+  {
+    section = "all",
+    page = 1,
+    limit = 10,
+    includePhone = false,
+  } = {},
+) {
   const quiz = await prisma.quiz.findUnique({
     where: { id: quizId },
     include: {
@@ -103,7 +180,7 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
     throw err;
   }
 
-  // 2. Load all submissions for this quiz with user info
+  // Load all submissions for this quiz with user information.
   const submissions = await prisma.quizSubmission.findMany({
     where: { quizId },
     include: {
@@ -121,8 +198,9 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
     orderBy: { submittedAt: "asc" },
   });
 
-  // 3. Build a map: userId → { user, answers: { questionId → submission } }
+  // Build participant map.
   const participantMap = {};
+
   for (const sub of submissions) {
     if (!participantMap[sub.userId]) {
       participantMap[sub.userId] = {
@@ -133,32 +211,41 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
         answeredCount: 0,
       };
     }
+
     participantMap[sub.userId].answers[sub.questionId] = sub;
+
     participantMap[sub.userId].totalScore += sub.score;
+
     participantMap[sub.userId].totalElapsedMs += sub.elapsedMs;
+
     participantMap[sub.userId].answeredCount += 1;
   }
 
   const uniqueParticipants = Object.values(participantMap);
 
-  // 3b. Fetch coin transactions for this quiz
+  // Fetch coin transactions for this quiz.
   const coinTxns = await prisma.coinTransaction.findMany({
     where: {
       type: "QUIZ_REWARD",
       referenceType: "QUIZ",
       referenceId: quizId,
     },
-    select: { userId: true, amount: true },
+    select: {
+      userId: true,
+      amount: true,
+    },
   });
 
   const coinsByUser = new Map();
   let totalCoinsMinted = 0;
+
   for (const txn of coinTxns) {
     coinsByUser.set(txn.userId, txn.amount);
     totalCoinsMinted += txn.amount;
   }
 
-  // 4. Build leaderboard: sort by totalScore desc, then totalElapsedMs asc
+  // Build leaderboard.
+  // Sort by total score descending, then response time ascending.
   const leaderboard = uniqueParticipants
     .map((p) => ({
       userId: p.user.id,
@@ -170,7 +257,9 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
       totalScore: p.totalScore,
       totalElapsedMs: p.totalElapsedMs,
       answeredCount: p.answeredCount,
-      correctCount: Object.values(p.answers).filter((a) => a.correct).length,
+      correctCount: Object.values(p.answers).filter(
+        (a) => a.correct,
+      ).length,
     }))
     .sort((a, b) =>
       b.totalScore !== a.totalScore
@@ -183,64 +272,85 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
       coinsEarned: coinsByUser.get(p.userId) ?? 0,
     }));
 
-  // 5. Build per-question breakdown
-  const questions = quiz.quizQuestions.map(({ question, orderIndex }) => {
-    // Submissions for this question
-    const qSubmissions = submissions.filter(
-      (s) => s.questionId === question.id,
-    );
+  // Build per-question breakdown.
+  const questions = quiz.quizQuestions.map(
+    ({ question, orderIndex }) => {
+      const qSubmissions = submissions.filter(
+        (s) => s.questionId === question.id,
+      );
 
-    // Count how many times each option was selected
-    const optionCounts = {};
-    for (const opt of question.options) optionCounts[opt.id] = 0;
+      const optionCounts = {};
 
-    for (const sub of qSubmissions) {
-      for (const optId of sub.selectedOptionIds) {
-        if (optionCounts[optId] !== undefined) optionCounts[optId]++;
+      for (const opt of question.options) {
+        optionCounts[opt.id] = 0;
       }
-    }
 
-    const correctCount = qSubmissions.filter((s) => s.correct).length;
-    const totalAnswered = qSubmissions.length;
+      for (const sub of qSubmissions) {
+        for (const optId of sub.selectedOptionIds) {
+          if (optionCounts[optId] !== undefined) {
+            optionCounts[optId]++;
+          }
+        }
+      }
 
-    return {
-      orderIndex,
-      questionId: question.id,
-      questionText: question.questionText,
-      questionType: question.questionType,
-      mediaUrl: question.mediaUrl,
-      customTimer: question.customTimer,
-      totalAnswered,
-      correctCount,
-      incorrectCount: totalAnswered - correctCount,
-      accuracyPct:
-        totalAnswered > 0
-          ? Math.round((correctCount / totalAnswered) * 100)
-          : 0,
-      avgElapsedMs:
-        totalAnswered > 0
-          ? Math.round(
-              qSubmissions.reduce((s, x) => s + x.elapsedMs, 0) / totalAnswered,
-            )
-          : 0,
-      options: question.options.map((opt) => ({
-        id: opt.id,
-        optionText: opt.optionText,
-        isCorrect: opt.isCorrect,
-        selectedCount: optionCounts[opt.id] ?? 0,
-        selectedPct:
+      const correctCount = qSubmissions.filter(
+        (s) => s.correct,
+      ).length;
+
+      const totalAnswered = qSubmissions.length;
+
+      return {
+        orderIndex,
+        questionId: question.id,
+        questionText: question.questionText,
+        questionType: question.questionType,
+        mediaUrl: question.mediaUrl,
+        customTimer: question.customTimer,
+        totalAnswered,
+        correctCount,
+        incorrectCount: totalAnswered - correctCount,
+
+        accuracyPct:
           totalAnswered > 0
-            ? Math.round(((optionCounts[opt.id] ?? 0) / totalAnswered) * 100)
+            ? Math.round((correctCount / totalAnswered) * 100)
             : 0,
-      })),
-    };
-  });
 
-  // 6. Build per-participant answer trail (for the detailed breakdown table)
+        avgElapsedMs:
+          totalAnswered > 0
+            ? Math.round(
+                qSubmissions.reduce(
+                  (s, x) => s + x.elapsedMs,
+                  0,
+                ) / totalAnswered,
+              )
+            : 0,
+
+        options: question.options.map((opt) => ({
+          id: opt.id,
+          optionText: opt.optionText,
+          isCorrect: opt.isCorrect,
+          selectedCount: optionCounts[opt.id] ?? 0,
+
+          selectedPct:
+            totalAnswered > 0
+              ? Math.round(
+                  ((optionCounts[opt.id] ?? 0) /
+                    totalAnswered) *
+                    100,
+                )
+              : 0,
+        })),
+      };
+    },
+  );
+
+  // Build per-participant answer trails.
   const participantTrail = leaderboard.map((p) => {
     const pData = participantMap[p.userId];
+
     const trail = questions.map((q) => {
       const ans = pData.answers[q.questionId];
+
       return {
         questionId: q.questionId,
         orderIndex: q.orderIndex,
@@ -251,6 +361,7 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
         answered: !!ans,
       };
     });
+
     return {
       userId: p.userId,
       fullName: p.fullName,
@@ -267,6 +378,37 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
     };
   });
 
+  // Pagination calculations.
+  const totalLeaderboardRecords = participantTrail.length;
+
+  const totalQuestionRecords = questions.length;
+
+  const totalLeaderboardPages = Math.ceil(
+    totalLeaderboardRecords / limit,
+  );
+
+  const totalQuestionPages = Math.ceil(
+    totalQuestionRecords / limit,
+  );
+
+  const startIndex = (page - 1) * limit;
+  const endIndex = startIndex + limit;
+
+  const paginatedLeaderboard = leaderboard
+    .slice(startIndex, endIndex)
+    .map((participant) => ({
+      ...participant,
+      trail:
+        participantTrail.find(
+          (p) => p.userId === participant.userId,
+        )?.trail ?? [],
+    }));
+
+  const paginatedQuestions = questions.slice(
+    startIndex,
+    endIndex,
+  );
+
   return {
     quiz: {
       id: quiz.id,
@@ -282,25 +424,92 @@ async function getQuizAnalytics(quizId, { includePhone = false } = {}) {
       coinRewardMin: quiz.coinRewardMin,
       coinRewardMax: quiz.coinRewardMax,
     },
+
     summary: {
       participantCount: uniqueParticipants.length,
       totalQuestions: questions.length,
       totalSubmissions: submissions.length,
+
       avgScore:
         leaderboard.length > 0
           ? Math.round(
-              leaderboard.reduce((s, p) => s + p.totalScore, 0) /
-                leaderboard.length,
+              leaderboard.reduce((sum, participant) => {
+                return sum + participant.totalScore;
+              }, 0) / leaderboard.length,
             )
           : 0,
+
       topScore: leaderboard[0]?.totalScore ?? 0,
       coinsMinted: totalCoinsMinted,
       coinsRewardedCount: coinTxns.length,
     },
-    leaderboard,
-    questions,
-    participantTrail,
+
+    leaderboard:
+      section === "questions"
+        ? []
+        : section === "leaderboard"
+          ? leaderboard.slice(startIndex, endIndex)
+          : leaderboard,
+
+    questions:
+      section === "leaderboard"
+        ? []
+        : section === "questions"
+          ? paginatedQuestions
+          : questions,
+
+    // Provide all question labels and option texts for participant
+    // answer trails, independently of questions pagination.
+    trailQuestions:
+      section === "leaderboard"
+        ? questions.map((q) => ({
+            questionId: q.questionId,
+            questionText: q.questionText,
+            options: q.options.map((option) => ({
+              id: option.id,
+              optionText: option.optionText,
+            })),
+          }))
+        : [],
+
+    participantTrail:
+      section === "leaderboard"
+        ? paginatedLeaderboard
+        : section === "questions"
+          ? []
+          : participantTrail,
+
+    pagination: {
+      section,
+      currentPage: page,
+      pageSize: limit,
+
+      totalRecords:
+        section === "leaderboard"
+          ? totalLeaderboardRecords
+          : section === "questions"
+            ? totalQuestionRecords
+            : Math.max(
+                totalLeaderboardRecords,
+                totalQuestionRecords,
+              ),
+
+      totalPages:
+        section === "leaderboard"
+          ? totalLeaderboardPages
+          : section === "questions"
+            ? totalQuestionPages
+            : Math.ceil(
+                Math.max(
+                  totalLeaderboardRecords,
+                  totalQuestionRecords,
+                ) / limit,
+              ),
+    },
   };
 }
 
-module.exports = { getCompletedQuizzes, getQuizAnalytics };
+module.exports = {
+  getCompletedQuizzes,
+  getQuizAnalytics,
+};

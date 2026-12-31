@@ -8,7 +8,7 @@ import "./QuizExportModal.css";
 
 const T = APP_CONFIG.theme;
 
-export default function QuizExportModal({ quiz, participants, onClose, leaderboardColumns }) {
+export default function QuizExportModal({ quiz, participants, onClose, leaderboardColumns, participantCount }) {
   const [includePhone, setIncludePhone] = useState(false);
   const [includeCollege, setIncludeCollege] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -18,10 +18,27 @@ export default function QuizExportModal({ quiz, participants, onClose, leaderboa
     setExporting(true);
     setError("");
     try {
-      let entries = participants;
-      if (!leaderboardColumns && includePhone) {
-        const analytics = await analyticsApi.getQuizAnalytics(quiz.id, { includePhone });
-        entries = analytics.leaderboard;
+      let entries;
+
+      if (leaderboardColumns) {
+        entries = participants;
+      } else {
+        // Fetch all participants independently of the current page.
+        // Request phone numbers only when enabled.
+        const response = await analyticsApi.getQuizAnalytics(quiz.id, {
+          section: "all",
+          includePhone,
+        });
+        entries = response?.data?.leaderboard;
+        if (!Array.isArray(entries)) {
+          throw new Error("Invalid participant export response.");
+        }
+        if (entries.length !== response.data.summary?.participantCount) {
+          throw new Error("The complete participant list could not be loaded.");
+        }
+      }
+      if (!Array.isArray(entries)) {
+        throw new Error("Invalid participant export data.");
       }
       const columns = leaderboardColumns ?? [
         ["Rank", "rank"],
@@ -74,8 +91,8 @@ export default function QuizExportModal({ quiz, participants, onClose, leaderboa
           <div>
             <strong>{quiz.title}</strong>
             <div className="quiz-export__meta">
-              {participants.length.toLocaleString()}{" "}
-              {participants.length === 1 ? "participant" : "participants"} · Excel (.xlsx)
+              {participantCount.toLocaleString()}{" "}
+              {participantCount === 1 ? "participant" : "participants"} · Excel (.xlsx)
             </div>
           </div>
         </div>
