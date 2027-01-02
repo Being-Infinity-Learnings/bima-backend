@@ -5,12 +5,13 @@ const prisma = require("../../config/prisma");
 const imageService = require("../upload/image.service");
 
 // Helper to format user record with lean groups array
-function formatUserWithGroups(user) {
+function formatUserWithGroups(user, lastParticipatedAt = null) {
   if (!user) return null;
   const { groupMemberships, ...rest } = user;
   return {
     ...rest,
     groups: groupMemberships ? groupMemberships.map((m) => m.group) : [],
+    lastParticipatedAt,
   };
 }
 
@@ -27,6 +28,26 @@ const userGroupsInclude = {
   },
 };
 
+// Fetch the latest submission timestamp per user via MAX(submittedAt) GROUP BY userId
+async function attachLastParticipatedAt(users) {
+  if (!users || users.length === 0) return [];
+  const latestSubmissions = await prisma.quizSubmission.groupBy({
+    by: ["userId"],
+    where: {
+      userId: { in: users.map((u) => u.id) },
+    },
+    _max: {
+      submittedAt: true,
+    },
+  });
+  const lastParticipatedMap = new Map(
+    latestSubmissions.map((row) => [row.userId, row._max.submittedAt ?? null])
+  );
+  return users.map((user) =>
+    formatUserWithGroups(user, lastParticipatedMap.get(user.id) ?? null)
+  );
+}
+
 // Return users awaiting approval (not approved, not blocked).
 async function getPendingUsers() {
   const users = await prisma.user.findMany({
@@ -39,7 +60,7 @@ async function getPendingUsers() {
       createdAt: "asc",
     },
   });
-  return users.map(formatUserWithGroups);
+  return attachLastParticipatedAt(users);
 }
 
 // Return all users ordered by creation time with their groups included.
@@ -50,7 +71,7 @@ async function getAllUsers() {
       createdAt: "desc",
     },
   });
-  return users.map(formatUserWithGroups);
+  return attachLastParticipatedAt(users);
 }
 
 // Return a user by id with groups included.
@@ -61,7 +82,9 @@ async function getUserById(userId) {
     },
     include: userGroupsInclude,
   });
-  return formatUserWithGroups(user);
+  if (!user) return null;
+  const [formatted] = await attachLastParticipatedAt([user]);
+  return formatted;
 }
 
 // Approve a user account by id.
