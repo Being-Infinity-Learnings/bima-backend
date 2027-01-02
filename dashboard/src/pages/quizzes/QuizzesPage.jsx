@@ -24,6 +24,7 @@ import {
   CalendarClock,
   ArrowRight,
   AlertCircle,
+  Bell,
   FlaskConical, // TEST-ONLY: used by the "Test Runtime" button, remove import if button is removed
 } from "lucide-react";
 import {
@@ -1124,6 +1125,8 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
   const [coinRewardsEnabled, setCoinRewardsEnabled] = useState(true);
   const [coinRewardMin, setCoinRewardMin] = useState("5");
   const [coinRewardMax, setCoinRewardMax] = useState("25");
+  const [reminderNotificationEnabled, setReminderNotificationEnabled] =
+    useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -1150,6 +1153,9 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
       setCoinRewardsEnabled(quiz?.coinRewardsEnabled ?? true);
       setCoinRewardMin(String(quiz?.coinRewardMin ?? 5));
       setCoinRewardMax(String(quiz?.coinRewardMax ?? 25));
+      setReminderNotificationEnabled(
+        quiz?.reminderNotificationEnabled ?? true,
+      );
     }
   }, [open, quiz?.id, cloneSource]);
 
@@ -1211,6 +1217,7 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
           coinRewardMin: parseInt(coinRewardMin, 10),
           coinRewardMax: parseInt(coinRewardMax, 10),
         }),
+        reminderNotificationEnabled,
         ...(isLocalImage(coverImageUrl)
           ? { coverImageBase64: coverImageUrl }
           : { coverImageUrl: coverImageUrl ?? null }),
@@ -1574,6 +1581,102 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
                     <li>Perfect score earns max coins</li>
                     <li>Top 3 get <strong style={{ color: T.textSecondary }}>+5 / +3 / +1</strong> bonus when &gt;3 participants</li>
                   </ul>
+                </div>
+              )}
+            </div>
+
+            {/* Start Reminder Notification */}
+            <div
+              style={{
+                padding: "16px 18px",
+                borderRadius: 12,
+                border: `1.5px solid ${reminderNotificationEnabled ? T.primary + "40" : T.cardBorder}`,
+                background: reminderNotificationEnabled
+                  ? `${T.primary}08`
+                  : T.pageBg,
+                transition: "all 0.15s",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div
+                    style={{
+                      fontSize: 14,
+                      fontWeight: 600,
+                      color: T.textPrimary,
+                      marginBottom: 3,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Bell size={16} /> Reminder notification
+                  </div>
+                  <div style={{ fontSize: 12, color: T.textMuted }}>
+                    Schedule a push notification 2 minutes before the quiz starts
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reminderNotificationEnabled}
+                  aria-label="Enable reminder notification 2 minutes before quiz starts"
+                  onClick={() => setReminderNotificationEnabled((v) => !v)}
+                  style={{
+                    width: 44,
+                    height: 24,
+                    borderRadius: 12,
+                    border: "none",
+                    background: reminderNotificationEnabled
+                      ? T.primary
+                      : T.cardBorder,
+                    cursor: "pointer",
+                    position: "relative",
+                    transition: "background 0.15s",
+                    flexShrink: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: "50%",
+                      background: "#fff",
+                      position: "absolute",
+                      top: 3,
+                      left: reminderNotificationEnabled ? 23 : 3,
+                      transition: "left 0.15s",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+                    }}
+                  />
+                </button>
+              </div>
+              {reminderNotificationEnabled && (
+                <div
+                  style={{
+                    marginTop: 10,
+                    paddingTop: 10,
+                    borderTop: `1px solid ${T.cardBorder}`,
+                    fontSize: 12,
+                    color: T.textMuted,
+                  }}
+                >
+                  Preview:{" "}
+                  <strong style={{ color: T.textSecondary }}>
+                    Don&apos;t miss out! Quiz starting in 2 minutes
+                  </strong>
+                  {" — "}
+                  Join the quiz and test your knowledge in{" "}
+                  <strong style={{ color: T.textSecondary }}>
+                    {title.trim() || "Quiz"}
+                  </strong>
                 </div>
               )}
             </div>

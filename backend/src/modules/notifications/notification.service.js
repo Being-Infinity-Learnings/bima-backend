@@ -21,6 +21,13 @@ const DEFAULT_PAGE_SIZE = 20;
 /** Hard upper-bound so callers cannot request unlimited rows. */
 const MAX_PAGE_SIZE = 100;
 
+/**
+ * Schedule the reminder 3 minutes before scheduledStartTime to account for
+ * the ~1-minute dispatcher/delivery interval, so users receive the
+ * "Starting in 2 minutes" message roughly 2 minutes before start.
+ */
+const QUIZ_REMINDER_LEAD_MS = 3 * 60 * 1000;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // FCM Token management
 // ─────────────────────────────────────────────────────────────────────────────
@@ -73,6 +80,72 @@ async function sendNotification({
   return notification;
 }
 
+// Schedule a 2-minute reminder notification for a published quiz.
+// Cancels any existing pending reminder for this quiz first so reschedules
+// and title/visibility edits never leave stale duplicates behind.
+async function scheduleQuizReminder(quiz) {
+  await cancelQuizReminder(quiz.id);
+
+  if (!quiz.reminderNotificationEnabled) {
+    return null;
+  }
+
+  const sendAt = new Date(
+    new Date(quiz.scheduledStartTime).getTime() - QUIZ_REMINDER_LEAD_MS,
+  );
+
+  // If the reminder window (3 minutes before start) has already passed, skip
+  // scheduling rather than sending the alert immediately.
+  if (sendAt.getTime() <= Date.now()) {
+    return null;
+  }
+
+  const targetType = quiz.visibility === "RESTRICTED" ? "GROUP" : "ALL";
+
+  return prisma.notification.create({
+    data: {
+      title: "Don't miss out! Quiz starting in 2 minutes",
+      body: `Join the quiz and test your knowledge in ${toUnicodeBold(quiz.title)}`,
+      type: "QUIZ_REMINDER",
+      targetType,
+      groupId: null,
+      quizId: quiz.id,
+      sendAt,
+      status: "PENDING",
+      createdById: quiz.createdById,
+    },
+  });
+}
+
+// Convert ASCII letters and digits to Unicode mathematical bold characters so
+// text appears bold in plain-text FCM / APNs push notifications.
+function toUnicodeBold(text) {
+  return String(text).replace(/[A-Za-z0-9]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 65 && code <= 90) {
+      return String.fromCodePoint(0x1d400 + (code - 65));
+    }
+    if (code >= 97 && code <= 122) {
+      return String.fromCodePoint(0x1d41a + (code - 97));
+    }
+    if (code >= 48 && code <= 57) {
+      return String.fromCodePoint(0x1d7ce + (code - 48));
+    }
+    return ch;
+  });
+}
+
+// Remove any pending auto-scheduled reminder notifications for a quiz.
+async function cancelQuizReminder(quizId) {
+  await prisma.notification.deleteMany({
+    where: {
+      quizId,
+      type: "QUIZ_REMINDER",
+      status: "PENDING",
+    },
+  });
+}
+
 // Dispatch a stored notification to the correct FCM tokens based on targetType.
 async function dispatchNotification(notification) {
   console.log("[FCM] Dispatching notification:", notification.id);
@@ -98,6 +171,27 @@ async function dispatchNotification(notification) {
       tokens = members
         .filter((m) => m.user.approved && !m.user.blocked)
         .flatMap((m) => m.user.fcmTokens.map((t) => t.token));
+    } else if (notification.targetType === "GROUP" && notification.quizId) {
+      // Restricted quiz reminder: resolve unique tokens across all allowed groups
+      const allowedGroups = await prisma.quizAllowedGroup.findMany({
+        where: { quizId: notification.quizId },
+        select: { groupId: true },
+      });
+      const allowedGroupIds = allowedGroups.map((g) => g.groupId);
+      if (allowedGroupIds.length > 0) {
+        const members = await prisma.userGroup.findMany({
+          where: { groupId: { in: allowedGroupIds } },
+          include: {
+            user: { include: { fcmTokens: true } },
+          },
+        });
+        const uniqueTokens = new Set(
+          members
+            .filter((m) => m.user.approved && !m.user.blocked)
+            .flatMap((m) => m.user.fcmTokens.map((t) => t.token)),
+        );
+        tokens = Array.from(uniqueTokens);
+      }
     }
 
     console.log(`[FCM] Dispatching to ${tokens.length} tokens`);
@@ -322,7 +416,18 @@ async function getMyNotifications(
       ...(approved ? [{ targetType: { in: ["ALL", "APPROVED_ONLY"] } }] : []),
       // Group-specific notifications the user belongs to
       ...(groupIds.length > 0
-        ? [{ targetType: "GROUP", groupId: { in: groupIds } }]
+        ? [
+            { targetType: "GROUP", groupId: { in: groupIds } },
+            {
+              targetType: "GROUP",
+              groupId: null,
+              quiz: {
+                allowedGroups: {
+                  some: { groupId: { in: groupIds } },
+                },
+              },
+            },
+          ]
         : []),
     ],
   };
@@ -426,6 +531,8 @@ module.exports = {
   registerFcmToken,
   unregisterFcmToken,
   sendNotification,
+  scheduleQuizReminder,
+  cancelQuizReminder,
   dispatchPendingScheduled,
   listNotifications,
   getMyNotifications,

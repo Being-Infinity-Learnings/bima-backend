@@ -41,6 +41,7 @@ router.use("/:id/viewer", require("./viewer.routes"));
  *             coinRewardsEnabled: true
  *             coinRewardMin: 5
  *             coinRewardMax: 25
+ *             reminderNotificationEnabled: true
  *     responses:
  *       201:
  *         description: Quiz created successfully — status is DRAFT by default
@@ -64,6 +65,7 @@ router.use("/:id/viewer", require("./viewer.routes"));
  *                 coinRewardsEnabled: true
  *                 coinRewardMin: 5
  *                 coinRewardMax: 25
+ *                 reminderNotificationEnabled: true
  *                 createdById: "3d0dbd70-4104-4a0f-995a-4e9e4e2e3d8b"
  *                 createdAt: "2026-06-24T08:00:00.000Z"
  *                 updatedAt: "2026-06-24T08:00:00.000Z"
@@ -548,6 +550,7 @@ router.get("/:id", auth, allowRoles("ADMIN", "AUTHOR"), controller.getQuizById);
  *             coinRewardsEnabled: true
  *             coinRewardMin: 10
  *             coinRewardMax: 50
+ *             reminderNotificationEnabled: true
  *     responses:
  *       200:
  *         description: Quiz updated — returns the updated quiz
