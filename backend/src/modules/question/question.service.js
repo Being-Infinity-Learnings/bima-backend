@@ -1,7 +1,11 @@
 const prisma = require("../../config/prisma");
 const { tagLinks, questionInclude } = require("./question-tags");
 const imageService = require("../upload/image.service");
-
+const {
+  getDuplicateKey,
+  createDuplicateError,
+  loadExistingDuplicateKeys,
+} = require("./question-duplicates");
 /**
  * Resolves the mediaUrl for a question create/update payload.
  * - If `imageBase64` is present, the image is uploaded to S3 now (i.e. only
@@ -25,6 +29,15 @@ async function createQuestion(data, userId) {
   const mediaUrl = await resolveMediaUrl(data);
 
   return prisma.$transaction(async (tx) => {
+    const key = getDuplicateKey(data);
+    if (key) {
+      const existingKeys = await loadExistingDuplicateKeys(tx);
+      if (existingKeys.has(key)) {
+        throw createDuplicateError(
+          "A question with the same text and options already exists.",
+        );
+      }
+    }
     const question = await tx.question.create({
       data: {
         tags: { connect: tagLinks(data.tagIds) },
@@ -83,6 +96,40 @@ async function updateQuestion(id, data) {
   const mediaUrl = await resolveMediaUrl(data);
 
   return prisma.$transaction(async (tx) => {
+      const existing = await tx.question.findUnique({
+      where: { id },
+      select: {
+        questionType: true,
+        questionText: true,
+        mediaUrl: true,
+        options: { select: { optionText: true } },
+      },
+    });
+    if (!existing) {
+      const error = new Error("Question not found");
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const candidate = {
+      questionType: data.questionType ?? existing.questionType,
+      questionText: data.questionText ?? existing.questionText,
+      options: data.options ?? existing.options,
+      mediaUrl: data.mediaUrl !== undefined ? data.mediaUrl : existing.mediaUrl,
+      imageBase64: data.imageBase64,
+    };
+
+    const oldKey = getDuplicateKey(existing);
+    const newKey = getDuplicateKey(candidate);
+    if (newKey && newKey !== oldKey) {
+      const existingKeys = await loadExistingDuplicateKeys(tx, id);
+      if (existingKeys.has(newKey)) {
+        throw createDuplicateError(
+          "A question with the same text and options already exists.",
+        );
+      }
+    }
+
     const updateData = {};
     if (data.tagIds !== undefined) updateData.tags = { set: tagLinks(data.tagIds) };
 
@@ -142,10 +189,18 @@ async function deleteQuestion(id) {
 }
 
 async function createQuestionsBulk(questionsList, userId) {
+  const existingKeys = await loadExistingDuplicateKeys(prisma);
   return prisma.$transaction(async (tx) => {
     const createdIds = [];
+    let skippedCount = 0;
 
     for (const qData of questionsList) {
+      const key = getDuplicateKey(qData);
+      if (key && existingKeys.has(key)) {
+        skippedCount += 1;
+        continue;
+      }
+
       const question = await tx.question.create({
         data: {
           tags: { connect: tagLinks(qData.tagIds) },
@@ -175,7 +230,12 @@ async function createQuestionsBulk(questionsList, userId) {
         });
       }
 
+      if (key) existingKeys.add(key);
       createdIds.push(question.id);
+    }
+
+    if (createdIds.length === 0) {
+      return { created: [], skippedCount };
     }
 
     // Prisma does not guarantee the order of an IN query.
@@ -183,9 +243,12 @@ async function createQuestionsBulk(questionsList, userId) {
       where: { id: { in: createdIds } },
       include: questionInclude,
     });
-    const byId = new Map(questions.map(question => [question.id, question]));
-    return createdIds.map(id => byId.get(id));
-  });
+    const byId = new Map(questions.map((question) => [question.id, question]));
+       return {
+      created: createdIds.map((id) => byId.get(id)),
+      skippedCount,
+    };
+  }, { maxWait: 10000, timeout: 60000 });
 }
 
 module.exports = {

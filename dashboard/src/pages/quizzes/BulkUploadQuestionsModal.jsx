@@ -1,12 +1,12 @@
 import { questionTemplate } from "./questionTemplate.js";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { Upload, Download, FileSpreadsheet, X, Check, AlertCircle, Clock, Image as ImageIcon } from "lucide-react";
 import { Modal, Spinner } from "../../components/ui/index.jsx";
 import APP_CONFIG from "../../config/app.config.js";
 import { questionApi } from "../../services/api.service.js";
 import { useTags } from "./QuestionTags.jsx";
-import { readQuestionRows, hasSpreadsheetTags, parseAndValidateRow, importPayload } from "./bulkQuestions.js";
+import { readQuestionRows, hasSpreadsheetTags, parseAndValidateRow, markDuplicates, importPayload } from "./bulkQuestions.js";
 import "./BulkUploadQuestionsModal.css";
 
 const LIMITS = APP_CONFIG.quiz?.limits ?? {
@@ -92,9 +92,29 @@ function BulkImport({ onClose, onSuccess }) {
   const needsTags = useMemo(() => hasSpreadsheetTags(data), [data]);
   const ready = !needsTags || Boolean(source.tags);
   const tagNames = useMemo(() => new Map(source.tags?.map(t => [t.id, t.name])), [source.tags]);
-  const rows = useMemo(() => data.map((row, i) =>
-    parseAndValidateRow(row, (row.__rowNum__ ?? i + 1) + 1, source.tags ?? [], LIMITS)
-  ), [data, source.tags]);
+  const [existingQuestions, setExistingQuestions] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    questionApi
+      .getAll()
+      .then((questions) => {
+        if (active) setExistingQuestions(Array.isArray(questions) ? questions : []);
+      })
+      .catch(() => {
+        if (active) setExistingQuestions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const rows = useMemo(() => {
+    const parsed = data.map((row, i) =>
+      parseAndValidateRow(row, (row.__rowNum__ ?? i + 1) + 1, source.tags ?? [], LIMITS)
+    );
+    return markDuplicates(parsed, existingQuestions);
+  }, [data, source.tags, existingQuestions]);
   const invalid = rows.filter(row => !row.isValid);
   const validCount = rows.length - invalid.length;
   const busy = reading || saving;

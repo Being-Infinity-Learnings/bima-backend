@@ -561,6 +561,25 @@ function defaultOptions() {
   ];
 }
 
+function normalizeQuestionText(value) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function getContentKey(q) {
+  const type = q.questionType || "SINGLE_CORRECT";
+  const text = normalizeQuestionText(q.questionText);
+  const options = Array.isArray(q.options)
+    ? q.options
+        .map((o) => normalizeQuestionText(o.optionText))
+        .filter(Boolean)
+        .sort()
+    : [];
+  return JSON.stringify({ type, text, options });
+}
+
 function QuestionForm({
   initial,
   onSave,
@@ -588,6 +607,37 @@ function QuestionForm({
   const [saving, setSaving] = useState(false);
 
   const isTextBased = questionType === "TEXT" || questionType === "NUMERIC";
+
+  const [existingQuestions, setExistingQuestions] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    questionApi
+      .getAll()
+      .then((list) => {
+        if (active) setExistingQuestions(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) setExistingQuestions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const currentContentKey = questionText.trim()
+    ? getContentKey({
+        questionType,
+        questionText,
+        options: isTextBased ? [] : options,
+      })
+    : null;
+
+  const similarQuestions = currentContentKey
+    ? existingQuestions.filter(
+        (q) => q.id !== initial?.id && getContentKey(q) === currentContentKey,
+      )
+    : [];
 
   function setOption(idx, field, val) {
     setOptions((prev) => {
@@ -767,6 +817,84 @@ function QuestionForm({
 
       <div className="question-editor-footer">
         <TagAssignment ids={tagIds} onChange={setTagIds} />
+                {similarQuestions.length > 0 && (
+          <div
+            role="status"
+            style={{
+              background: T.warning.bg,
+              border: `1px solid ${T.warning.dot}55`,
+              color: T.warning.text,
+              borderRadius: 10,
+              padding: "10px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              fontSize: 13,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+              <AlertCircle size={15} />
+              <span>
+                {similarQuestions.length === 1
+                  ? "A question with the same text and options already exists."
+                  : `There are ${similarQuestions.length} questions with the same text and options.`}
+          
+              </span>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {similarQuestions.slice(0, 3).map((match) => (
+                <div
+                  key={match.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    background: "rgba(0,0,0,0.25)",
+                    borderRadius: 8,
+                    padding: "6px 8px",
+                    maxWidth: 260,
+                  }}
+                >
+                  {match.mediaUrl ? (
+                    <img
+                      src={match.mediaUrl}
+                      alt=""
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 6,
+                        objectFit: "cover",
+                        flexShrink: 0,
+                      }}
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        padding: "4px 6px",
+                        borderRadius: 5,
+                        background: "rgba(255,255,255,0.08)",
+                        flexShrink: 0,
+                      }}
+                    >
+                      No image
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      fontSize: 12,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {match.questionText}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {error && (
           <div className="question-editor-error" role="alert">
             <AlertCircle size={15} /> {error}
