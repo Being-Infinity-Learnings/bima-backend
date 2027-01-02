@@ -104,7 +104,7 @@ async function scheduleQuizReminder(quiz) {
 
   return prisma.notification.create({
     data: {
-      title: "Get ready! Starting in 2 minutes",
+      title: "Don't miss out! Quiz starting in 2 minutes",
       body: `Join the quiz and test your knowledge in ${toUnicodeBold(quiz.title)}`,
       type: "QUIZ_REMINDER",
       targetType,
