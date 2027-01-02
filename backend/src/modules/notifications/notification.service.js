@@ -21,8 +21,12 @@ const DEFAULT_PAGE_SIZE = 20;
 /** Hard upper-bound so callers cannot request unlimited rows. */
 const MAX_PAGE_SIZE = 100;
 
-/** How far before a quiz's scheduledStartTime its reminder is scheduled. */
-const QUIZ_REMINDER_LEAD_MS = 2 * 60 * 1000;
+/**
+ * Schedule the reminder 3 minutes before scheduledStartTime to account for
+ * the ~1-minute dispatcher/delivery interval, so users receive the
+ * "Starting in 2 minutes" message roughly 2 minutes before start.
+ */
+const QUIZ_REMINDER_LEAD_MS = 3 * 60 * 1000;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FCM Token management
@@ -90,8 +94,8 @@ async function scheduleQuizReminder(quiz) {
     new Date(quiz.scheduledStartTime).getTime() - QUIZ_REMINDER_LEAD_MS,
   );
 
-  // If the quiz starts in less than 2 minutes, skip scheduling rather than
-  // sending an inaccurate "starts in 2 minutes" alert immediately.
+  // If the reminder window (3 minutes before start) has already passed, skip
+  // scheduling rather than sending the alert immediately.
   if (sendAt.getTime() <= Date.now()) {
     return null;
   }
@@ -100,8 +104,8 @@ async function scheduleQuizReminder(quiz) {
 
   return prisma.notification.create({
     data: {
-      title: "Quiz starting soon",
-      body: `${quiz.title} starts in 2 minutes.`,
+      title: "Get ready! Starting in 2 minutes",
+      body: `Join the quiz and test your knowledge in ${toUnicodeBold(quiz.title)}`,
       type: "QUIZ_REMINDER",
       targetType,
       groupId: null,
@@ -110,6 +114,24 @@ async function scheduleQuizReminder(quiz) {
       status: "PENDING",
       createdById: quiz.createdById,
     },
+  });
+}
+
+// Convert ASCII letters and digits to Unicode mathematical bold characters so
+// text appears bold in plain-text FCM / APNs push notifications.
+function toUnicodeBold(text) {
+  return String(text).replace(/[A-Za-z0-9]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 65 && code <= 90) {
+      return String.fromCodePoint(0x1d400 + (code - 65));
+    }
+    if (code >= 97 && code <= 122) {
+      return String.fromCodePoint(0x1d41a + (code - 97));
+    }
+    if (code >= 48 && code <= 57) {
+      return String.fromCodePoint(0x1d7ce + (code - 48));
+    }
+    return ch;
   });
 }
 

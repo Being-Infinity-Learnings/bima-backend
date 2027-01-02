@@ -1669,7 +1669,12 @@ function QuizFormModal({ open, onClose, quiz: editingQuiz, cloneSource, onSaved 
                 >
                   Preview:{" "}
                   <strong style={{ color: T.textSecondary }}>
-                    {title.trim() || "Quiz"} starts in 2 minutes.
+                       Get ready! Starting in 2 minutes
+                  </strong>
+                  {" — "}
+                  Join the quiz and test your knowledge in{" "}
+                  <strong style={{ color: T.textSecondary }}>
+                    {title.trim() || "Quiz"}
                   </strong>
                 </div>
               )}
