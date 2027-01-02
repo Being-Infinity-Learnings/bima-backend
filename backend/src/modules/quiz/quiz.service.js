@@ -7,6 +7,10 @@ const {
   scheduleQuizStart,
   cancelQuizStart,
 } = require("../runtime/runtime.queue");
+const {
+  scheduleQuizReminder,
+  cancelQuizReminder,
+} = require("../notifications/notification.service");
 
 /**
  * Resolves the coverImageUrl for a quiz create/update payload.
@@ -65,6 +69,9 @@ async function createQuiz(data, userId) {
       }),
       ...(data.coinRewardMax !== undefined && {
         coinRewardMax: data.coinRewardMax,
+      }),
+      ...(data.reminderNotificationEnabled !== undefined && {
+        reminderNotificationEnabled: data.reminderNotificationEnabled,
       }),
     },
   });
@@ -128,9 +135,12 @@ async function updateQuiz(id, data) {
     where: { id },
     select: {
       status: true,
+      title: true,
+      visibility: true,
       scheduledStartTime: true,
       coinRewardMin: true,
       coinRewardMax: true,
+      reminderNotificationEnabled: true,
     },
   });
 
@@ -170,6 +180,9 @@ async function updateQuiz(id, data) {
   if (data.coinRewardMax !== undefined) {
     updateData.coinRewardMax = data.coinRewardMax;
   }
+  if (data.reminderNotificationEnabled !== undefined) {
+    updateData.reminderNotificationEnabled = data.reminderNotificationEnabled;
+  }
 
   const finalMin = updateData.coinRewardMin ?? existingQuiz.coinRewardMin;
   const finalMax = updateData.coinRewardMax ?? existingQuiz.coinRewardMax;
@@ -202,14 +215,28 @@ async function updateQuiz(id, data) {
     );
   }
 
+  const reminderInputsChanged =
+    startTimeChanged ||
+    (data.title !== undefined && data.title !== existingQuiz.title) ||
+    (data.visibility !== undefined &&
+      data.visibility !== existingQuiz.visibility) ||
+    (data.reminderNotificationEnabled !== undefined &&
+      data.reminderNotificationEnabled !==
+        existingQuiz.reminderNotificationEnabled);
+
+  if (existingQuiz.status === "SCHEDULED" && reminderInputsChanged) {
+    await scheduleQuizReminder(updated);
+  }
+
   return updated;
 }
 
 /** Delete a quiz */
 async function deleteQuiz(id) {
-  // Clean up any pending start job and any (unlikely, but possible)
-  // already-initialized runtime before removing the quiz row itself.
+  // Clean up any pending start job, scheduled reminder, and any (unlikely,
+  // but possible) already-initialized runtime before removing the quiz row.
   await cancelQuizStart(id);
+  await cancelQuizReminder(id);
   await runtimeManager.destroy(id);
 
   return prisma.quiz.delete({
@@ -256,6 +283,9 @@ async function publishQuiz(id) {
     RuntimeConfig.LOBBY_DURATION_MS,
   );
 
+  // Schedule the 2-minute reminder push notification if enabled.
+  await scheduleQuizReminder(updated);
+
   return updated;
 }
 
@@ -285,9 +315,10 @@ async function unpublishQuiz(id) {
     },
   });
 
-  // Moving back to draft deletes both the scheduled start job and any
-  // runtime that may have already been initialized for it.
+  // Moving back to draft deletes the scheduled start job, pending reminder
+  // notification, and any runtime that may have already been initialized.
   await cancelQuizStart(id);
+  await cancelQuizReminder(id);
   await runtimeManager.destroy(id);
 
   return updated;

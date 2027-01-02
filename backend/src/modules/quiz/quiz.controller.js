@@ -36,6 +36,16 @@ async function createQuiz(req, res) {
       });
     }
 
+    if (
+      req.body.reminderNotificationEnabled !== undefined &&
+      typeof req.body.reminderNotificationEnabled !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "reminderNotificationEnabled must be a boolean",
+      });
+    }
+
     if (req.body.coinRewardMin !== undefined) {
       if (!Number.isInteger(req.body.coinRewardMin) || req.body.coinRewardMin < 0) {
         return res.status(400).json({
@@ -159,6 +169,16 @@ async function updateQuiz(req, res) {
       return res.status(400).json({
         success: false,
         message: "coinRewardsEnabled must be a boolean",
+      });
+    }
+
+    if (
+      req.body.reminderNotificationEnabled !== undefined &&
+      typeof req.body.reminderNotificationEnabled !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "reminderNotificationEnabled must be a boolean",
       });
     }
 

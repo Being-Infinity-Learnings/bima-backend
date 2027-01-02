@@ -821,6 +821,13 @@ const options = {
               nullable: true,
               example: null,
             },
+            reminderNotificationEnabled: {
+              type: "boolean",
+              default: true,
+              description:
+                "Whether to schedule a push notification 2 minutes before the quiz starts",
+              example: true,
+            },
             createdById: {
               type: "string",
               format: "uuid",
@@ -875,6 +882,13 @@ const options = {
                 "ISO 8601 datetime when the quiz is scheduled to start",
               example: "2026-07-01T10:00:00.000Z",
             },
+            reminderNotificationEnabled: {
+              type: "boolean",
+              default: true,
+              description:
+                "Whether to schedule a push notification 2 minutes before the quiz starts",
+              example: true,
+            },
           },
         },
         QuizUpdate: {
@@ -906,6 +920,12 @@ const options = {
               type: "string",
               format: "date-time",
               example: "2026-08-01T10:00:00.000Z",
+            },
+            reminderNotificationEnabled: {
+              type: "boolean",
+              description:
+                "Whether to schedule a push notification 2 minutes before the quiz starts",
+              example: true,
             },
           },
         },

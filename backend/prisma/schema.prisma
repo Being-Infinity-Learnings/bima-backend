@@ -125,6 +125,9 @@ model Notification {
   sentAt DateTime? // null = not yet sent
   status NotifStatus @default(PENDING)
 
+  quizId String?
+  quiz   Quiz?   @relation(fields: [quizId], references: [id], onDelete: Cascade)
+
   createdById String
   createdBy   User   @relation("NotificationCreator", fields: [createdById], references: [id])
 
@@ -132,6 +135,7 @@ model Notification {
   updatedAt DateTime @updatedAt
 
   @@index([recipientUserId])
+  @@index([quizId])
 }
 
 model Quiz {
@@ -155,9 +159,10 @@ model Quiz {
 
   completedAt DateTime?
 
-  coinRewardsEnabled Boolean @default(true)
-  coinRewardMin      Int     @default(5)
-  coinRewardMax      Int     @default(25)
+  coinRewardsEnabled          Boolean @default(true)
+  coinRewardMin               Int     @default(5)
+  coinRewardMax               Int     @default(25)
+  reminderNotificationEnabled Boolean @default(true)
 
   createdById String
 
@@ -168,6 +173,8 @@ model Quiz {
   allowedGroups QuizAllowedGroup[]
 
   submissions QuizSubmission[]
+
+  notifications Notification[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
